@@ -43,6 +43,13 @@ struct HotkeyParseTests {
         #expect(Hotkeys.display("Option+Space") == "⌥ Space")
         #expect(Hotkeys.display("Command+Shift+E") == "⌘ ⇧ E")
         #expect(Hotkeys.display("tap:Command:2") == "⌘ ×2")
+        #expect(Hotkeys.display("Fn") == "fn")
+    }
+
+    @Test func recognizesHold() {
+        #expect(Hotkeys.isHold("Fn"))
+        #expect(!Hotkeys.isHold("tap:Fn:2"))
+        #expect(Hotkeys.parseAccelerator("Fn") == nil)
     }
 
     @Test func recordsAccelerator() {

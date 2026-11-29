@@ -130,7 +130,7 @@ struct SettingsView: View {
     }
 }
 
-/// Click, press the combination, done. Escape cancels; modifier double-taps live in the menu.
+/// Click, press the combination, done. Escape cancels; fn and modifier double-taps live in the menu.
 private struct HotkeyRecorder: View {
     @Binding var hotkey: String
     @StateObject private var capture = KeyCapture()
@@ -144,11 +144,11 @@ private struct HotkeyRecorder: View {
                 .buttonStyle(.bordered)
                 .foregroundStyle(capture.recording ? .secondary : .primary)
                 Menu {
+                    Button("Hold fn") { selectHotkey("Fn") }
+                    Divider()
                     Button("Double-tap ⌘") { selectHotkey("tap:Command:2") }
                     Button("Double-tap ⌥") { selectHotkey("tap:Option:2") }
                     Button("Double-tap fn") { selectHotkey("tap:Fn:2") }
-                    Divider()
-                    Button("Reset to ⌥ Space") { selectHotkey(Config.defaults.hotkey) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }

@@ -2,8 +2,8 @@ import AppKit
 import Carbon
 import Foundation
 
-// A hotkey is either an accelerator like "Command+Shift+Space" or
-// "tap:<modifier>:<count>", which Carbon cannot express; taps are handled later.
+// A hotkey is an accelerator like "Command+Shift+Space", "tap:<modifier>:<count>"
+// or "Fn" held alone; Carbon cannot express the last two, ModifierTapMonitor does.
 let tapModifiers = ["Command", "Control", "Option", "Shift", "Fn"]
 
 @MainActor
@@ -30,6 +30,9 @@ final class Hotkeys {
               let count = Int(parts[2]), count > 0 else { return nil }
         return (String(parts[1]), count)
     }
+
+    /// Fn held alone: hold to talk, like the system dictation key.
+    nonisolated static func isHold(_ hotkey: String) -> Bool { hotkey == "Fn" }
 
     nonisolated private static let modifierMap: [String: UInt32] = [
         "command": UInt32(cmdKey), "cmd": UInt32(cmdKey),

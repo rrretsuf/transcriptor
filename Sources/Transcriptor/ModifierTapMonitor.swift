@@ -2,8 +2,8 @@ import CoreGraphics
 import Foundation
 
 // A listen-only event tap reports modifier-flag changes so
-// tap:<modifier>:<count> hotkeys work.
-// A tap only counts when its modifier is pressed and released completely alone.
+// tap:<modifier>:<count> and hold hotkeys work.
+// A tap or hold only counts when its modifier is pressed and released completely alone.
 @MainActor
 final class ModifierTapMonitor {
     // (name, CGEventFlags bit)
@@ -21,6 +21,9 @@ final class ModifierTapMonitor {
     /// Returns true from the handler to reset the count — a triggered tap must
     /// not keep counting into the gap window.
     var onTap: ((_ modifier: String, _ count: Int) -> Bool)?
+    /// A modifier pressed alone, released alone, or joined by another key while held.
+    enum HoldEvent { case pressed, released, interrupted }
+    var onHold: ((_ modifier: String, _ event: HoldEvent) -> Void)?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
 
@@ -72,15 +75,20 @@ final class ModifierTapMonitor {
 
         // Press: arm the tap only if this modifier is the only one held.
         if let pressed = Self.modifiers.first(where: { (new & $0.bit) != 0 && (before & $0.bit) == 0 }) {
-            candidateModifier = held == pressed.bit ? pressed.name : nil
+            interrupt()
+            if held == pressed.bit {
+                candidateModifier = pressed.name
+                onHold?(pressed.name, .pressed)
+            }
             return
         }
-        if held != 0 { candidateModifier = nil; return }
+        if held != 0 { interrupt(); return }
 
         // Release with everything up: count a complete tap of the candidateModifier modifier.
         guard let released = Self.modifiers.first(where: { (before & $0.bit) != 0 }),
               released.name == candidateModifier else { candidateModifier = nil; return }
         candidateModifier = nil
+        onHold?(released.name, .released)
 
         let now = ProcessInfo.processInfo.systemUptime * 1000
         if tapName != released.name || now > tapDeadline { tapCount = 0 }
@@ -91,6 +99,12 @@ final class ModifierTapMonitor {
     }
 
     private func handleKeyDown() {
-        candidateModifier = nil
+        interrupt()
+    }
+
+    private func interrupt() {
+        guard let candidateModifier else { return }
+        self.candidateModifier = nil
+        onHold?(candidateModifier, .interrupted)
     }
 }
