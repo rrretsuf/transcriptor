@@ -90,19 +90,19 @@ jobs:
       - name: Screenshots (Linux)
         if: runner.os == 'Linux'
         continue-on-error: true
-        run: xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- desktop/ci/screens-linux.sh desktop/src-tauri/target/release/transcriptor screens
+        run: xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- desktop/ci/capture-screenshots-linux.sh desktop/src-tauri/target/release/transcriptor screenshots
 
       - name: Screenshots (Windows)
         if: runner.os == 'Windows'
         continue-on-error: true
         shell: pwsh
-        run: desktop/ci/screens-windows.ps1 desktop/src-tauri/target/release/transcriptor.exe screens
+        run: desktop/ci/capture-screenshots-windows.ps1 desktop/src-tauri/target/release/transcriptor.exe screenshots
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screens-${{ matrix.id }}
-          path: screens/*
+          name: screenshots-${{ matrix.id }}
+          path: screenshots/*
           if-no-files-found: warn
 
       - name: Collect installers
@@ -119,12 +119,12 @@ jobs:
 
       - name: Test the installers (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a dbus-run-session -- desktop/ci/installed-linux.sh installers
+        run: xvfb-run -a dbus-run-session -- desktop/ci/test-installers-linux.sh installers
 
       - name: Test the installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: desktop/ci/installed-windows.ps1 installers/Transcriptor-windows-x64-setup.exe
+        run: desktop/ci/test-installer-windows.ps1 installers/Transcriptor-windows-x64-setup.exe
 
       - uses: actions/upload-artifact@v4
         with:

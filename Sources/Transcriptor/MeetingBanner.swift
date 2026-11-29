@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Sleek floating pill that drops directly beneath Transcriptor's menu bar icon
+// Floating card that appears directly beneath Transcriptor's menu bar icon
 // when a live meeting is detected. Non-activating so it never steals focus,
 // concentric 48pt capsule geometry (24pt outer = 15pt inner + 9pt padding),
 // and origin-aware motion anchored to the menu bar item.
@@ -9,7 +9,7 @@ import SwiftUI
 final class MeetingBanner {
     final class Model: ObservableObject {
         @Published var meeting: DetectedMeeting?
-        @Published var open = false
+        @Published var presented = false
         @Published var anchorX: CGFloat = 0.5
     }
 
@@ -50,8 +50,8 @@ final class MeetingBanner {
 
         let host = BannerHostingView(rootView: MeetingBannerContent(model: model, banner: self))
         host.sizingOptions = []
-        host.hit = { [model] point in
-            guard model.open else { return false }
+        host.isHitTarget = { [model] point in
+            guard model.presented else { return false }
             let cardTop = Self.panelSize.height - Self.topGap
             let cardBottom = cardTop - Self.cardHeight
             let cardLeft = Self.horizontalMargin
@@ -72,7 +72,7 @@ final class MeetingBanner {
 
         model.meeting = meeting
         model.anchorX = placement.anchorX
-        model.open = false
+        model.presented = false
 
         panel.setFrame(placement.frame, display: false)
         panel.ignoresMouseEvents = false
@@ -81,26 +81,26 @@ final class MeetingBanner {
 
         DispatchQueue.main.async { [weak self] in
             guard let self, self.visible else { return }
-            withAnimation(Self.openAnimation) { self.model.open = true }
+            withAnimation(Self.openAnimation) { self.model.presented = true }
         }
     }
 
     func update(_ meeting: DetectedMeeting) {
-        guard model.open else { return show(meeting) }
+        guard model.presented else { return show(meeting) }
         withAnimation(.easeOut(duration: 0.18)) {
             model.meeting = meeting
         }
     }
 
     func hide() {
-        guard let panel, panel.alphaValue > 0 || model.open else { return }
+        guard let panel, panel.alphaValue > 0 || model.presented else { return }
         visible = false
         panel.ignoresMouseEvents = true
-        withAnimation(Self.closeAnimation) { model.open = false }
+        withAnimation(Self.closeAnimation) { model.presented = false }
         hideTask?.cancel()
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(220))
-            guard !Task.isCancelled, let self, !self.model.open else { return }
+            guard !Task.isCancelled, let self, !self.model.presented else { return }
             self.panel?.alphaValue = 0
             self.panel?.orderOut(nil)
             self.model.meeting = nil
@@ -124,7 +124,7 @@ final class MeetingBanner {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
-    // Sub-300ms origin-aware enter; noticeably snappier exit (asymmetric timing).
+    // Sub-300ms origin-aware enter; faster exit (asymmetric timing).
     private static var openAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.26, dampingFraction: 0.90)
     }
@@ -137,7 +137,7 @@ final class MeetingBanner {
         let iconRect = resolveStatusItemRect()
         guard let screen = screenFor(rect: iconRect) else { return nil }
         let visible = screen.visibleFrame
-        let screenEdgePad: CGFloat = 12
+        let screenEdgeInset: CGFloat = 12
 
         let desiredCardMinX: CGFloat
         let menuBottomY: CGFloat
@@ -145,12 +145,12 @@ final class MeetingBanner {
             desiredCardMinX = iconRect.midX - Self.cardWidth / 2
             menuBottomY = min(iconRect.minY, visible.maxY)
         } else {
-            desiredCardMinX = visible.maxX - Self.cardWidth - screenEdgePad
+            desiredCardMinX = visible.maxX - Self.cardWidth - screenEdgeInset
             menuBottomY = visible.maxY
         }
 
-        let minCardX = visible.minX + screenEdgePad
-        let maxCardX = max(minCardX, visible.maxX - Self.cardWidth - screenEdgePad)
+        let minCardX = visible.minX + screenEdgeInset
+        let maxCardX = max(minCardX, visible.maxX - Self.cardWidth - screenEdgeInset)
         let cardMinX = min(max(desiredCardMinX, minCardX), maxCardX)
 
         let iconMidX = iconRect?.midX ?? (cardMinX + Self.cardWidth - 28)
@@ -190,10 +190,10 @@ final class MeetingBanner {
 }
 
 private final class BannerHostingView<Content: View>: NSHostingView<Content> {
-    var hit: (NSPoint) -> Bool = { _ in false }
+    var isHitTarget: (NSPoint) -> Bool = { _ in false }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        hit(point) ? super.hitTest(point) : nil
+        isHitTarget(point) ? super.hitTest(point) : nil
     }
 
     required init(rootView: Content) { super.init(rootView: rootView) }
@@ -201,7 +201,7 @@ private final class BannerHostingView<Content: View>: NSHostingView<Content> {
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 }
 
-// MARK: - SwiftUI Pill
+// MARK: - SwiftUI card
 
 private struct MeetingBannerContent: View {
     @ObservedObject var model: MeetingBanner.Model
@@ -215,20 +215,20 @@ private struct MeetingBannerContent: View {
     var body: some View {
         ZStack(alignment: .top) {
             if let meeting = model.meeting {
-                pill(for: meeting)
+                card(for: meeting)
                     .padding(.top, MeetingBanner.topGap)
-                    .opacity(model.open ? 1 : 0)
+                    .opacity(model.presented ? 1 : 0)
                     .scaleEffect(
-                        model.open || reduceMotion ? 1 : 0.95,
+                        model.presented || reduceMotion ? 1 : 0.95,
                         anchor: UnitPoint(x: model.anchorX, y: 0)
                     )
-                    .offset(y: model.open || reduceMotion ? 0 : -6)
+                    .offset(y: model.presented || reduceMotion ? 0 : -6)
             }
         }
         .frame(width: MeetingBanner.panelSize.width, height: MeetingBanner.panelSize.height, alignment: .top)
     }
 
-    private func pill(for meeting: DetectedMeeting) -> some View {
+    private func card(for meeting: DetectedMeeting) -> some View {
         let outerRadius: CGFloat = MeetingBanner.cardHeight / 2 // 24pt
         let shape = Capsule(style: .continuous)
         let isDark = colorScheme == .dark
@@ -268,7 +268,7 @@ private struct MeetingBannerContent: View {
                     .padding(.trailing, 12)
                     .frame(height: 30)
                 }
-                .buttonStyle(TranscribePillButtonStyle())
+                .buttonStyle(TranscribeButtonStyle())
                 .fixedSize()
 
                 Button(action: banner.triggerDismiss) {
@@ -294,15 +294,15 @@ private struct MeetingBannerContent: View {
                 lineWidth: 0.5
             )
         }
-        // Layered shadow-border: crisp contact ring + soft lift, never muddy.
+        // Two shadows: a narrow contact shadow and a wide soft shadow.
         .shadow(color: .black.opacity(isDark ? 0.36 : 0.10), radius: 14, x: 0, y: 6)
         .shadow(color: .black.opacity(isDark ? 0.20 : 0.06), radius: 2, x: 0, y: 1)
     }
 }
 
-/// Elevated tactile pill that reads unmistakably active inside a non-activating
-/// panel without heavy dark slabs or screaming neon fills.
-private struct TranscribePillButtonStyle: ButtonStyle {
+/// Raised capsule button that reads as active inside a non-activating panel
+/// without a dark or saturated fill.
+private struct TranscribeButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
     @State private var hovering = false
 

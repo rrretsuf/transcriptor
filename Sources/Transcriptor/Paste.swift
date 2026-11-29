@@ -8,7 +8,7 @@ enum Paste {
     private static var accessibilityPrompted = false
 
     /// Returns the clipboard version; the restore logic uses it to
-    /// avoid clobbering a newer copy.
+    /// avoid overwriting a newer copy.
     @discardableResult
     static func writeClipboard(_ text: String) -> Int {
         clipboardVersion += 1
@@ -39,15 +39,14 @@ enum Paste {
                    "Allow Transcriptor under Privacy › Accessibility to paste at the cursor automatically.")
             return
         }
-        // Same ⌘V as scripts/keytap.swift --paste.
         let source = CGEventSource(stateID: .combinedSessionState)
-        let strokes: [(CGKeyCode, Bool, CGEventFlags)] = [
+        let keyEvents: [(CGKeyCode, Bool, CGEventFlags)] = [
             (0x37, true, .maskCommand),
             (0x09, true, .maskCommand),
             (0x09, false, .maskCommand),
             (0x37, false, CGEventFlags()),
         ]
-        for (key, isDown, flags) in strokes {
+        for (key, isDown, flags) in keyEvents {
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: isDown) else {
                 notify("Paste failed", "Your transcription is on the clipboard.")
                 return
@@ -73,24 +72,24 @@ enum Paste {
 
     private static func snapshot() -> [Item] {
         let items: [NSPasteboardItem] = NSPasteboard.general.pasteboardItems ?? []
-        var out: [Item] = []
+        var snapshotItems: [Item] = []
         for item in items {
             var stored: Item = [:]
             for type in item.types {
                 if let data = item.data(forType: type) { stored[type] = data }
             }
-            out.append(stored)
+            snapshotItems.append(stored)
         }
-        return out
+        return snapshotItems
     }
 
     private static func restore(_ items: [Item]) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.writeObjects(items.map { item in
-            let out = NSPasteboardItem()
-            for (type, data) in item { out.setData(data, forType: type) }
-            return out
+            let pasteboardItem = NSPasteboardItem()
+            for (type, data) in item { pasteboardItem.setData(data, forType: type) }
+            return pasteboardItem
         })
     }
 }

@@ -1,29 +1,30 @@
 import AppKit
 import SwiftUI
 
-// Dynamic-island style surface: a black shape that hides inside the hardware
-// notch while idle and drops out on a spring while dictation runs. The panel
+// Recording indicator in the style of the Dynamic Island: a black shape that
+// hides inside the hardware notch while idle and drops out on a spring while
+// dictation runs. The panel
 // itself never resizes — only the shape inside it animates, which keeps every
-// frame cheap and jitter-free. The minus button folds the island up to the
+// frame cheap and jitter-free. The minus button folds the indicator up to the
 // notch's own height, leaving only a dot on the left and a plus on the right,
 // so the screen behind stays visible.
 @MainActor
-final class NotchSurface {
+final class NotchIndicator {
     final class Model: ObservableObject {
         @Published var phase: Phase = .idle
         @Published var tail = ""
         @Published var message = ""
         @Published var level: Double = 0
-        @Published var open = false
+        @Published var expanded = false
         @Published var minimized = false
         @Published var notch = CGSize(width: 180, height: 32)
 
-        /// Messages still unfold the island: they are the one thing worth reading.
+        /// Messages still unfold the indicator: they are the one thing worth reading.
         var compact: Bool { minimized && message.isEmpty }
     }
 
     nonisolated static let rowHeight: CGFloat = 30
-    nonisolated static let wing: CGFloat = 26
+    nonisolated static let compactSideWidth: CGFloat = 26
     nonisolated static let panelSize = CGSize(width: 560, height: 120)
     private static let tailLength = 90
 
@@ -43,19 +44,19 @@ final class NotchSurface {
         panel.isMovable = false
         panel.level = .screenSaver
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        let host = IslandHostingView(rootView: NotchContent(model: model, surface: self))
+        let host = IndicatorHostingView(rootView: NotchIndicatorContent(model: model, indicator: self))
         host.sizingOptions = [] // fixed panel: skip intrinsic-size layout passes on every transcript update
-        // Only the island itself takes clicks; the menu bar around it stays live.
-        host.hit = { [model] point in
-            guard model.open else { return false }
+        // Only the indicator itself takes clicks; the menu bar around it stays live.
+        host.isHitTarget = { [model] point in
+            guard model.expanded else { return false }
             let size = Self.size(for: model)
-            let x = Self.panelSize.width / 2
-            return abs(point.x - x) <= size.width / 2 && point.y >= Self.panelSize.height - size.height
+            let centerX = Self.panelSize.width / 2
+            return abs(point.x - centerX) <= size.width / 2 && point.y >= Self.panelSize.height - size.height
         }
         panel.contentView = host
         panel.alphaValue = 0
         panel.setFrame(frame(on: screen()), display: false)
-        panel.orderFrontRegardless() // warm paint, so the first show is instant
+        panel.orderFrontRegardless() // initial paint, so the first show is instant
         self.panel = panel
     }
 
@@ -70,20 +71,20 @@ final class NotchSurface {
         model.tail = ""
         model.level = 0
         model.minimized = minimized
-        model.open = false
+        model.expanded = false
         panel.setFrame(frame(on: screen), display: false)
         panel.alphaValue = 1
         panel.orderFrontRegardless()
         // Start inside the notch this frame, spring out on the next.
         DispatchQueue.main.async { [model] in
-            withAnimation(Self.openSpring) { model.open = true }
+            withAnimation(Self.openSpring) { model.expanded = true }
         }
     }
 
-    func idle() {
+    func hide() {
         model.phase = .idle
         model.level = 0
-        withAnimation(Self.closeSpring) { model.open = false }
+        withAnimation(Self.closeSpring) { model.expanded = false }
         hideTask?.cancel()
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(450))
@@ -92,7 +93,7 @@ final class NotchSurface {
         }
     }
 
-    func finishing() { model.phase = .finishing }
+    func showFinishing() { model.phase = .finishing }
 
     func setMinimized(_ minimized: Bool) {
         withAnimation(minimized ? Self.closeSpring : Self.openSpring) { model.minimized = minimized }
@@ -109,29 +110,29 @@ final class NotchSurface {
     }
 
     /// Quantized so near-identical levels don't re-render the dot 25 times a second.
-    func level(_ rms: Float) {
+    func setLevel(_ rms: Float) {
         let level = (min(1, Double(rms) * 8) * 20).rounded() / 20
         if model.level != level { model.level = level }
     }
 
-    /// Flash the message in the open island, then retreat into the notch.
-    func fail(_ message: String) {
+    /// Flash the message in the open indicator, then retreat into the notch.
+    func showError(_ message: String) {
         guard let panel, panel.alphaValue > 0 else { return }
         model.phase = .idle
         model.level = 0
         model.message = message
-        withAnimation(Self.openSpring) { model.open = true }
+        withAnimation(Self.openSpring) { model.expanded = true }
         hideTask?.cancel()
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.8))
             guard !Task.isCancelled else { return }
-            self?.idle()
+            self?.hide()
         }
     }
 
     /* --------------------------------- geometry -------------------------------- */
 
-    // Opening overshoots a touch like the hardware island; closing is critically damped
+    // Opening overshoots a touch like the iPhone Dynamic Island; closing is critically damped
     // and quicker, so the shape never bounces past the notch on its way home.
     private static var openSpring: Animation {
         reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.78)
@@ -142,8 +143,8 @@ final class NotchSurface {
     private static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     nonisolated static func size(for model: Model) -> CGSize {
-        guard model.open else { return model.notch }
-        if model.compact { return CGSize(width: model.notch.width + wing * 2, height: model.notch.height) }
+        guard model.expanded else { return model.notch }
+        if model.compact { return CGSize(width: model.notch.width + compactSideWidth * 2, height: model.notch.height) }
         return CGSize(width: model.notch.width + 88 * 2, height: model.notch.height + rowHeight)
     }
 
@@ -153,7 +154,7 @@ final class NotchSurface {
     }
 
     /// The hardware cutout, measured from the menu bar's auxiliary areas.
-    /// Screens without a notch get a virtual one so the island still hangs
+    /// Screens without a notch get a virtual one so the indicator still hangs
     /// from the top edge.
     private func notch(on screen: NSScreen) -> CGSize {
         guard let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else {
@@ -169,12 +170,12 @@ final class NotchSurface {
     }
 }
 
-/// Lets clicks fall through everywhere except the island.
-private final class IslandHostingView<Content: View>: NSHostingView<Content> {
-    var hit: (NSPoint) -> Bool = { _ in false }
+/// Lets clicks fall through everywhere except the indicator.
+private final class IndicatorHostingView<Content: View>: NSHostingView<Content> {
+    var isHitTarget: (NSPoint) -> Bool = { _ in false }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        hit(point) ? super.hitTest(point) : nil
+        isHitTarget(point) ? super.hitTest(point) : nil
     }
 
     required init(rootView: Content) { super.init(rootView: rootView) }
@@ -183,15 +184,15 @@ private final class IslandHostingView<Content: View>: NSHostingView<Content> {
 }
 
 // Each subview reads only the model fields it draws, so a transcript update
-// re-renders the caption, a level tick re-renders the dot, and the island
+// re-renders the caption, a level tick re-renders the dot, and the indicator
 // shape is left alone.
-private struct NotchContent: View {
-    @ObservedObject var model: NotchSurface.Model
-    let surface: NotchSurface
+private struct NotchIndicatorContent: View {
+    @ObservedObject var model: NotchIndicator.Model
+    let indicator: NotchIndicator
     @Namespace private var namespace
 
     var body: some View {
-        let size = NotchSurface.size(for: model)
+        let size = NotchIndicator.size(for: model)
         ZStack(alignment: .top) {
             if model.compact {
                 // Hugs the notch: the dot sits just left of it, the plus just right.
@@ -199,12 +200,12 @@ private struct NotchContent: View {
                     Dot(model: model)
                         .matchedGeometryEffect(id: "dot", in: namespace)
                         .padding(.trailing, 6)
-                        .frame(width: NotchSurface.wing, alignment: .trailing)
+                        .frame(width: NotchIndicator.compactSideWidth, alignment: .trailing)
                     Image(systemName: "plus")
                         .font(.system(size: 9, weight: .heavy))
                         .foregroundStyle(.white.opacity(0.55))
                         .padding(.leading, 6)
-                        .frame(width: NotchSurface.wing, alignment: .leading)
+                        .frame(width: NotchIndicator.compactSideWidth, alignment: .leading)
                 }
                 .frame(height: model.notch.height)
                 .transition(.opacity.animation(.easeOut(duration: 0.15)))
@@ -213,23 +214,23 @@ private struct NotchContent: View {
                     Dot(model: model)
                         .matchedGeometryEffect(id: "dot", in: namespace)
                     Caption(model: model)
-                    MinimizeButton { surface.onMinimize?(true) }
+                    MinimizeButton { indicator.onMinimize?(true) }
                 }
                 .padding(.leading, 18)
                 .padding(.trailing, 12)
-                .frame(width: size.width, height: NotchSurface.rowHeight)
+                .frame(width: size.width, height: NotchIndicator.rowHeight)
                 .offset(y: model.notch.height)
                 .transition(.opacity.animation(.easeOut(duration: 0.15)))
             }
         }
-        .opacity(model.open ? 1 : 0)
-        .blur(radius: model.open ? 0 : 4)
-        .frame(width: NotchSurface.panelSize.width, height: NotchSurface.panelSize.height, alignment: .top)
+        .opacity(model.expanded ? 1 : 0)
+        .blur(radius: model.expanded ? 0 : 4)
+        .frame(width: NotchIndicator.panelSize.width, height: NotchIndicator.panelSize.height, alignment: .top)
         .background(.black)
-        // Clipping to the animated shape keeps text from spilling past the island while it shrinks.
-        .clipShape(IslandShape(width: size.width, height: size.height, ear: model.open ? 10 : 0))
-        .contentShape(IslandShape(width: size.width, height: size.height, ear: 0))
-        .onTapGesture { if model.compact { surface.onMinimize?(false) } }
+        // Clipping to the animated shape keeps text from spilling past the indicator while it shrinks.
+        .clipShape(IndicatorShape(width: size.width, height: size.height, filletRadius: model.expanded ? 10 : 0))
+        .contentShape(IndicatorShape(width: size.width, height: size.height, filletRadius: 0))
+        .onTapGesture { if model.compact { indicator.onMinimize?(false) } }
     }
 }
 
@@ -251,7 +252,7 @@ private struct MinimizeButton: View {
 }
 
 private struct Caption: View {
-    @ObservedObject var model: NotchSurface.Model
+    @ObservedObject var model: NotchIndicator.Model
 
     var body: some View {
         Group {
@@ -289,9 +290,9 @@ private struct Caption: View {
     }
 }
 
-// Solid while recording, breathing with the voice level; dim otherwise.
+// Solid while recording, scaled by the voice level; dim otherwise.
 private struct Dot: View {
-    @ObservedObject var model: NotchSurface.Model
+    @ObservedObject var model: NotchIndicator.Model
 
     var body: some View {
         Circle()
@@ -312,16 +313,16 @@ private struct Dot: View {
     }
 }
 
-// The island: flush with the top edge, concave "ears" blending into the
+// The indicator outline: flush with the top edge, concave fillets blending into the
 // screen edge, rounded at the bottom. Centered in whatever rect it is given.
-private struct IslandShape: Shape {
+private struct IndicatorShape: Shape {
     var width: CGFloat
     var height: CGFloat
-    var ear: CGFloat
+    var filletRadius: CGFloat
 
     var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
-        get { AnimatablePair(AnimatablePair(width, height), ear) }
-        set { width = newValue.first.first; height = newValue.first.second; ear = newValue.second }
+        get { AnimatablePair(AnimatablePair(width, height), filletRadius) }
+        set { width = newValue.first.first; height = newValue.first.second; filletRadius = newValue.second }
     }
 
     func path(in rect: CGRect) -> Path {
@@ -331,14 +332,14 @@ private struct IslandShape: Shape {
         let top = rect.minY
         let bottom = top + height
         var path = Path()
-        path.move(to: CGPoint(x: left - ear, y: top))
-        path.addQuadCurve(to: CGPoint(x: left, y: top + ear), control: CGPoint(x: left, y: top))
+        path.move(to: CGPoint(x: left - filletRadius, y: top))
+        path.addQuadCurve(to: CGPoint(x: left, y: top + filletRadius), control: CGPoint(x: left, y: top))
         path.addLine(to: CGPoint(x: left, y: bottom - radius))
         path.addQuadCurve(to: CGPoint(x: left + radius, y: bottom), control: CGPoint(x: left, y: bottom))
         path.addLine(to: CGPoint(x: right - radius, y: bottom))
         path.addQuadCurve(to: CGPoint(x: right, y: bottom - radius), control: CGPoint(x: right, y: bottom))
-        path.addLine(to: CGPoint(x: right, y: top + ear))
-        path.addQuadCurve(to: CGPoint(x: right + ear, y: top), control: CGPoint(x: right, y: top))
+        path.addLine(to: CGPoint(x: right, y: top + filletRadius))
+        path.addQuadCurve(to: CGPoint(x: right + filletRadius, y: top), control: CGPoint(x: right, y: top))
         path.closeSubpath()
         return path
     }

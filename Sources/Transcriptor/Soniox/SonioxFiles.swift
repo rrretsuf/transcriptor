@@ -13,38 +13,38 @@ enum SonioxFiles {
     }
 
     static let model = "stt-async-v6"
-    private static let base = URL(string: "https://api.soniox.com/v1/")!
-    private static let uploadable: Set<String> = ["mp3", "wav", "m4a", "flac", "ogg", "aac", "aiff", "aif", "amr"]
+    private static let baseURL = URL(string: "https://api.soniox.com/v1/")!
+    private static let uploadableExtensions: Set<String> = ["mp3", "wav", "m4a", "flac", "ogg", "aac", "aiff", "aif", "amr"]
 
     @concurrent
     static func transcribe(_ url: URL, apiKey: String, config: Config,
                            stage: @MainActor (Stage) -> Void) async throws -> (text: String, durationMs: Double?) {
         let asset = AVURLAsset(url: url)
         let seconds = try? await asset.load(.duration).seconds
-        var upload = url
-        if !uploadable.contains(url.pathExtension.lowercased()) {
+        var uploadURL = url
+        if !uploadableExtensions.contains(url.pathExtension.lowercased()) {
             await stage(.preparing)
-            upload = try await extractAudio(asset)
+            uploadURL = try await extractAudio(asset)
         }
-        defer { if upload != url { try? FileManager.default.removeItem(at: upload) } }
+        defer { if uploadURL != url { try? FileManager.default.removeItem(at: uploadURL) } }
 
         var fileID: String?, jobID: String?
-        defer { cleanup(fileID: fileID, jobID: jobID, apiKey: apiKey) }
+        defer { deleteRemoteData(fileID: fileID, jobID: jobID, apiKey: apiKey) }
         await stage(.uploading)
-        fileID = try await uploadFile(upload, apiKey: apiKey)
+        fileID = try await uploadFile(uploadURL, apiKey: apiKey)
         await stage(.transcribing)
         let job = NewJob(model: model, file_id: fileID!,
                          language_hints: config.languageHints.isEmpty ? nil : config.languageHints,
                          context: .init(terms: config.terms))
-        jobID = try await send(Job.self, "transcriptions", apiKey: apiKey, method: "POST",
+        jobID = try await requestJSON(Job.self, "transcriptions", apiKey: apiKey, method: "POST",
                                json: try JSONEncoder().encode(job)).id
         while true {
             try await Task.sleep(for: .seconds(1))
-            let job = try await send(Job.self, "transcriptions/\(jobID!)", apiKey: apiKey)
+            let job = try await requestJSON(Job.self, "transcriptions/\(jobID!)", apiKey: apiKey)
             if job.status == "completed" { break }
             if job.status == "error" { throw Failure(job.error_message ?? "Soniox could not transcribe this file") }
         }
-        let text = try await send(Transcript.self, "transcriptions/\(jobID!)/transcript", apiKey: apiKey).labeled
+        let text = try await requestJSON(Transcript.self, "transcriptions/\(jobID!)/transcript", apiKey: apiKey).labeledText
         return (text, seconds.map { ($0 * 1000).rounded() })
     }
 
@@ -53,9 +53,9 @@ enum SonioxFiles {
         guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw Failure("This file's audio cannot be read")
         }
-        let out = FileManager.default.temporaryDirectory.appending(component: "\(UUID().uuidString).m4a")
-        try await export.export(to: out, as: .m4a)
-        return out
+        let exportURL = FileManager.default.temporaryDirectory.appending(component: "\(UUID().uuidString).m4a")
+        try await export.export(to: exportURL, as: .m4a)
+        return exportURL
     }
 
     /// Whether Soniox accepts the key; nil when Soniox cannot be reached.
@@ -81,7 +81,7 @@ enum SonioxFiles {
         return try decode(Job.self, data, response).id
     }
 
-    private static func send<T: Decodable>(_ type: T.Type, _ path: String, apiKey: String,
+    private static func requestJSON<T: Decodable>(_ type: T.Type, _ path: String, apiKey: String,
                                            method: String = "GET", json: Data? = nil) async throws -> T {
         var request = request(path, apiKey: apiKey, method: method)
         if let json {
@@ -93,7 +93,7 @@ enum SonioxFiles {
     }
 
     private static func request(_ path: String, apiKey: String, method: String) -> URLRequest {
-        var request = URLRequest(url: base.appending(path: path))
+        var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = method
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         return request
@@ -108,8 +108,8 @@ enum SonioxFiles {
         return try JSONDecoder().decode(type, from: data)
     }
 
-    /// Soniox keeps files for 30 days unless told otherwise; nothing of the user's should linger.
-    private static func cleanup(fileID: String?, jobID: String?, apiKey: String) {
+    /// Soniox keeps files for 30 days unless told otherwise; nothing of the user's should remain.
+    private static func deleteRemoteData(fileID: String?, jobID: String?, apiKey: String) {
         Task {
             if let jobID { _ = try? await URLSession.shared.data(for: request("transcriptions/\(jobID)", apiKey: apiKey, method: "DELETE")) }
             if let fileID { _ = try? await URLSession.shared.data(for: request("files/\(fileID)", apiKey: apiKey, method: "DELETE")) }
@@ -125,11 +125,11 @@ enum SonioxFiles {
         enum CodingKeys: CodingKey { case id, status, error_message, message }
 
         init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
-            status = try c.decodeIfPresent(String.self, forKey: .status)
-            error_message = try c.decodeIfPresent(String.self, forKey: .error_message)
-            message = try c.decodeIfPresent(String.self, forKey: .message)
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+            status = try container.decodeIfPresent(String.self, forKey: .status)
+            error_message = try container.decodeIfPresent(String.self, forKey: .error_message)
+            message = try container.decodeIfPresent(String.self, forKey: .message)
         }
     }
 
@@ -147,13 +147,13 @@ enum SonioxFiles {
         let tokens: [Token]
 
         /// Speaker labels only once a second voice is heard.
-        var labeled: String {
+        var labeledText: String {
             guard Set(tokens.compactMap(\.speaker)).count > 1 else {
                 return text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            var out = "", last: String?
-            for token in tokens { out += SonioxClient.speakerMark(token.speaker, after: &last) + token.text }
-            return Session.collapse(out)
+            var labeled = "", last: String?
+            for token in tokens { labeled += SonioxClient.speakerLabel(token.speaker, after: &last) + token.text }
+            return Session.collapse(labeled)
         }
     }
 }
@@ -163,7 +163,7 @@ enum SonioxFiles {
 final class FileTranscription: ObservableObject {
     enum Status: Equatable {
         case idle
-        case working(SonioxFiles.Stage)
+        case processing(SonioxFiles.Stage)
         case done(String)
         case failed(String)
     }
@@ -181,12 +181,12 @@ final class FileTranscription: ObservableObject {
             return
         }
         fileName = url.lastPathComponent
-        status = .working(.uploading)
+        status = .processing(.uploading)
         let config = store.config
         task = Task {
             do {
                 let result = try await SonioxFiles.transcribe(url, apiKey: apiKey, config: config) { [weak self] in
-                    self?.status = .working($0)
+                    self?.status = .processing($0)
                 }
                 guard !Task.isCancelled else { return }
                 guard !result.text.isEmpty else { return status = .failed("No speech found in this file.") }

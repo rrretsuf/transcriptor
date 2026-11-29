@@ -40,11 +40,11 @@ If the tools are not available, read the file directly. Read only: the app owns 
 ```bash
 python3 - <<'EOF'
 import json, os, datetime
-h = json.load(open(os.path.expanduser("~/Library/Application Support/Transcriptor/history.json")))
-for e in h[:20]:
-    kind = e.get("kind") or ("meeting" if e.get("title") else "dictation")
-    start = datetime.datetime.fromtimestamp((e.get("startedAt") or e["at"]) / 1000)
-    print(e["id"], kind, start.strftime("%a %Y-%m-%d %H:%M"), e.get("title") or e.get("app") or "", e.get("words"))
+history = json.load(open(os.path.expanduser("~/Library/Application Support/Transcriptor/history.json")))
+for entry in history[:20]:
+    kind = entry.get("kind") or ("meeting" if entry.get("title") else "dictation")
+    start = datetime.datetime.fromtimestamp((entry.get("startedAt") or entry["at"]) / 1000)
+    print(entry["id"], kind, start.strftime("%a %Y-%m-%d %H:%M"), entry.get("title") or entry.get("app") or "", entry.get("words"))
 EOF
 ```
 

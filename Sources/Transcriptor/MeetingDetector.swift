@@ -148,7 +148,7 @@ enum MeetingMatcher {
     private static func matchNative(_ app: AppSnapshot) -> DetectedMeeting? {
         let mic = app.hasMic
         if mic, let simple = simpleCallApps[app.bundleID] {
-            return simpleNative(simple, titles: app.windowTitles)
+            return matchSimpleCallApp(simple, titles: app.windowTitles)
         }
 
         switch app.bundleID {
@@ -159,13 +159,13 @@ enum MeetingMatcher {
                 "zoom share statusbar window", "",
             ]
             let titles = app.windowTitles.map { stripLeadingBadge($0) }
-            let meetingWindow = titles.first { lower in
-                let l = lower.lowercased()
-                return l.contains("zoom meeting") || l.contains("zoom webinar")
+            let meetingWindow = titles.first { title in
+                let lowercased = title.lowercased()
+                return lowercased.contains("zoom meeting") || lowercased.contains("zoom webinar")
             }
-            let topic = titles.first { t in
-                let l = t.lowercased()
-                return !lobby.contains(l) && !l.hasPrefix("zoom meeting") && !l.hasPrefix("zoom webinar")
+            let topic = titles.first { title in
+                let lowercased = title.lowercased()
+                return !lobby.contains(lowercased) && !lowercased.hasPrefix("zoom meeting") && !lowercased.hasPrefix("zoom webinar")
             }
             guard mic || (app.hasOutput && meetingWindow != nil) else { return nil }
             let title = topic ?? (meetingWindow?.lowercased().contains("webinar") == true ? "Zoom Webinar" : "Zoom Meeting")
@@ -272,7 +272,7 @@ enum MeetingMatcher {
         return Dictionary(uniqueKeysWithValues: apps.flatMap { ids, app in ids.map { ($0, app) } })
     }()
 
-    private static func simpleNative(_ app: SimpleCallApp, titles: [String]) -> DetectedMeeting {
+    private static func matchSimpleCallApp(_ app: SimpleCallApp, titles: [String]) -> DetectedMeeting {
         let specific = titles
             .map { stripLeadingBadge($0) }
             .first { !$0.isEmpty && !app.ignore.contains($0.lowercased()) }
@@ -537,29 +537,29 @@ enum MeetingMatcher {
         ]
 
         // Strip browser suffixes, memory usage, and tab indicators in any order.
-        var changed = true
-        while changed {
-            changed = false
+        var didStrip = true
+        while didStrip {
+            didStrip = false
             for browser in profileBrowsers {
                 let pattern = #"\s+[-–—]\s+\#(NSRegularExpression.escapedPattern(for: browser))(?:\s+[-–—]\s+[^-–—]+)?$"#
                 if let range = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
                     text.removeSubrange(range)
-                    changed = true
+                    didStrip = true
                     break
                 }
             }
             if let stripped = stripSuffix(text, suffixes: simpleBrowsers) {
                 text = stripped
-                changed = true
+                didStrip = true
             }
             if let range = text.range(of: #"\s+-\s+Memory usage\s+-\s+[\d.,]+\s*[KMGT]?B$"#, options: [.regularExpression, .caseInsensitive]) {
                 text.removeSubrange(range)
-                changed = true
+                didStrip = true
             }
             for badge in tabBadges {
                 if let stripped = stripSuffix(text, suffixes: [badge]) {
                     text = stripped
-                    changed = true
+                    didStrip = true
                 }
             }
         }
@@ -600,8 +600,8 @@ enum MeetingMatcher {
             text = String(text.dropFirst("Slack | ".count))
         }
         // "Huddle: #engineering - Acme" -> "Huddle: #engineering"
-        if text.lowercased().hasPrefix("huddle"), let dash = text.range(of: " - ") {
-            text = String(text[..<dash.lowerBound])
+        if text.lowercased().hasPrefix("huddle"), let separator = text.range(of: " - ") {
+            text = String(text[..<separator.lowerBound])
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -620,7 +620,7 @@ enum MeetingMatcher {
 // MARK: - Debounce, dismissal and lifecycle state machine
 
 struct MeetingTracker: Sendable {
-    static let forgetDismissAfterMisses = 15
+    static let dismissalResetMissCount = 15
     private(set) var active: DetectedMeeting?
     private var pending: DetectedMeeting?
     private var confirmCount = 0
@@ -645,7 +645,7 @@ struct MeetingTracker: Sendable {
             missCount += 1
             // A visible banner hides after ~6 s without the meeting; a closed one may only
             // come back after ~30 s, so a short silence or another tab does not bring it back.
-            guard missCount >= (active != nil ? 3 : Self.forgetDismissAfterMisses) else { return .none }
+            guard missCount >= (active != nil ? 3 : Self.dismissalResetMissCount) else { return .none }
             let wasVisible = active != nil
             active = nil
             dismissedInCurrentCall = false
@@ -657,7 +657,7 @@ struct MeetingTracker: Sendable {
         if dismissedInCurrentCall { return .none }
 
         if let current = active {
-            // A guess never replaces a sure title (e.g. switching away from the Meet tab).
+            // A low-confidence match never replaces a high-confidence title (e.g. switching away from the Meet tab).
             guard current != detected, detected.highConfidence || !current.highConfidence else { return .none }
             active = detected
             return .update(detected)
@@ -754,7 +754,7 @@ final class MeetingDetector {
 // MARK: - Off-main-thread system probe
 
 private enum SystemProbe {
-    struct AppMeta: Sendable {
+    struct AppMetadata: Sendable {
         let pid: pid_t
         let bundleID: String
         let name: String
@@ -762,14 +762,14 @@ private enum SystemProbe {
     }
 
     @MainActor
-    private static func runningAppMeta() -> [AppMeta] {
+    private static func runningAppMetadata() -> [AppMetadata] {
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         return NSWorkspace.shared.runningApplications.compactMap { app in
             guard let bundleID = app.bundleIdentifier, !bundleID.isEmpty else { return nil }
             let isRelevant = MeetingMatcher.isBrowserBundleID(bundleID)
                 || MeetingMatcher.nativeCallBundleIDs.contains(bundleID)
             guard isRelevant else { return nil }
-            return AppMeta(
+            return AppMetadata(
                 pid: app.processIdentifier,
                 bundleID: bundleID,
                 name: app.localizedName ?? bundleID,
@@ -779,26 +779,26 @@ private enum SystemProbe {
     }
 
     static func capture() async -> SystemSnapshot {
-        let metas = await runningAppMeta()
-        return await probeOffMain(metas: metas)
+        let appMetadata = await runningAppMetadata()
+        return await probeOffMain(appMetadata: appMetadata)
     }
 
     @concurrent
-    private static func probeOffMain(metas: [AppMeta]) async -> SystemSnapshot {
+    private static func probeOffMain(appMetadata: [AppMetadata]) async -> SystemSnapshot {
         // Which process uses the microphone is only known from macOS 14.2 on.
         guard #available(macOS 14.2, *) else { return SystemSnapshot(apps: []) }
         let selfPID = ProcessInfo.processInfo.processIdentifier
-        let pidToBundle = Dictionary(uniqueKeysWithValues: metas.map { ($0.pid, $0.bundleID) })
-        let runningBundles = Set(metas.map(\.bundleID))
+        let pidToBundle = Dictionary(uniqueKeysWithValues: appMetadata.map { ($0.pid, $0.bundleID) })
+        let runningBundles = Set(appMetadata.map(\.bundleID))
 
         var inputBundles: Set<String> = []
         var outputBundles: Set<String> = []
-        for proc in coreAudioProcesses() where proc.pid != selfPID {
-            let owner = resolveOwnerBundle(pid: proc.pid, bundleID: proc.bundleID,
+        for process in coreAudioProcesses() where process.pid != selfPID {
+            let owner = resolveOwnerBundle(pid: process.pid, bundleID: process.bundleID,
                                            pidToBundle: pidToBundle, runningBundles: runningBundles)
             guard let owner else { continue }
-            if proc.isRunningInput { inputBundles.insert(owner) }
-            if proc.isRunningOutput { outputBundles.insert(owner) }
+            if process.isRunningInput { inputBundles.insert(owner) }
+            if process.isRunningOutput { outputBundles.insert(owner) }
         }
 
         // Fast path: when no relevant app has active audio, skip Accessibility
@@ -811,27 +811,27 @@ private enum SystemProbe {
         let faceTimeDaemonActive = inputBundles.contains("com.apple.avconferenced")
             || inputBundles.contains("com.apple.TelephonyUtilities")
         var snapshots: [AppSnapshot] = []
-        snapshots.reserveCapacity(metas.count)
+        snapshots.reserveCapacity(appMetadata.count)
 
-        for meta in metas {
-            let hasMic = inputBundles.contains(meta.bundleID)
-            let hasOutput = outputBundles.contains(meta.bundleID)
-            let needsFaceTimeTitle = meta.bundleID == "com.apple.FaceTime" && faceTimeDaemonActive
+        for metadata in appMetadata {
+            let hasMic = inputBundles.contains(metadata.bundleID)
+            let hasOutput = outputBundles.contains(metadata.bundleID)
+            let needsFaceTimeTitle = metadata.bundleID == "com.apple.FaceTime" && faceTimeDaemonActive
             guard hasMic || hasOutput || needsFaceTimeTitle else { continue }
 
             var windows: [String] = []
             var tabs: [String] = []
             if axTrusted {
                 // Tab titles only matter while the browser holds the microphone.
-                let includeTabs = MeetingMatcher.isBrowserBundleID(meta.bundleID) && hasMic
-                (windows, tabs) = inspectAX(pid: meta.pid, includeTabs: includeTabs)
+                let includeTabs = MeetingMatcher.isBrowserBundleID(metadata.bundleID) && hasMic
+                (windows, tabs) = inspectAX(pid: metadata.pid, includeTabs: includeTabs)
             }
             snapshots.append(AppSnapshot(
-                bundleID: meta.bundleID,
-                name: meta.name,
+                bundleID: metadata.bundleID,
+                name: metadata.name,
                 windowTitles: windows,
                 tabTitles: tabs,
-                isFrontmost: meta.isFrontmost,
+                isFrontmost: metadata.isFrontmost,
                 hasMic: hasMic,
                 hasOutput: hasOutput
             ))
@@ -877,10 +877,10 @@ private enum SystemProbe {
         for id in ids {
             var pid: pid_t = 0
             var pidSize = UInt32(MemoryLayout<pid_t>.size)
-            var pidAddr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID,
+            var pidAddress = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID,
                                                      mScope: kAudioObjectPropertyScopeGlobal,
                                                      mElement: kAudioObjectPropertyElementMain)
-            guard AudioObjectGetPropertyData(id, &pidAddr, 0, nil, &pidSize, &pid) == noErr, pid > 0 else { continue }
+            guard AudioObjectGetPropertyData(id, &pidAddress, 0, nil, &pidSize, &pid) == noErr, pid > 0 else { continue }
 
             let input = audioFlag(id, selector: kAudioProcessPropertyIsRunningInput)
             let output = audioFlag(id, selector: kAudioProcessPropertyIsRunningOutput)
@@ -888,10 +888,10 @@ private enum SystemProbe {
 
             var rawBundle: Unmanaged<CFString>?
             var bundleSize = UInt32(MemoryLayout<CFString?>.size)
-            var bundleAddr = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID,
+            var bundleAddress = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID,
                                                         mScope: kAudioObjectPropertyScopeGlobal,
                                                         mElement: kAudioObjectPropertyElementMain)
-            let status = AudioObjectGetPropertyData(id, &bundleAddr, 0, nil, &bundleSize, &rawBundle)
+            let status = AudioObjectGetPropertyData(id, &bundleAddress, 0, nil, &bundleSize, &rawBundle)
             let bundle = (status == noErr) ? (rawBundle?.takeRetainedValue() as String? ?? "") : ""
             result.append(AudioProcess(pid: pid, bundleID: bundle, isRunningInput: input, isRunningOutput: output))
         }
@@ -901,10 +901,10 @@ private enum SystemProbe {
     private static func audioFlag(_ id: AudioObjectID, selector: AudioObjectPropertySelector) -> Bool {
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
-        var addr = AudioObjectPropertyAddress(mSelector: selector,
+        var address = AudioObjectPropertyAddress(mSelector: selector,
                                               mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
-        return AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &value) == noErr && value != 0
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value) == noErr && value != 0
     }
 
     /// Maps helper processes (e.g. `com.google.Chrome.helper`, `com.apple.WebKit.GPU`,
@@ -970,43 +970,43 @@ private enum SystemProbe {
         return (windowTitles, tabTitles)
     }
 
-    private static func collectTabTitles(_ element: AXUIElement, depth: Int, into out: inout [String]) {
-        guard depth < 14, out.count < 80 else { return }
+    private static func collectTabTitles(_ element: AXUIElement, depth: Int, into titles: inout [String]) {
+        guard depth < 14, titles.count < 80 else { return }
         let role: String = axAttribute(element, kAXRoleAttribute) ?? ""
         if role == "AXTabGroup" {
             let tabs: [AXUIElement] = axAttribute(element, "AXTabs") ?? axAttribute(element, kAXChildrenAttribute) ?? []
-            collectTabItems(tabs, depth: 0, into: &out)
+            collectTabItems(tabs, depth: 0, into: &titles)
             return
         }
         // Skip deep web content areas so traversal only touches browser chrome.
         if role == "AXWebArea" || role == "AXScrollArea" { return }
         let children: [AXUIElement] = axAttribute(element, kAXChildrenAttribute) ?? []
         for child in children.prefix(35) {
-            collectTabTitles(child, depth: depth + 1, into: &out)
+            collectTabTitles(child, depth: depth + 1, into: &titles)
         }
     }
 
-    private static func collectTabItems(_ elements: [AXUIElement], depth: Int, into out: inout [String]) {
-        guard depth < 3, out.count < 80 else { return }
+    private static func collectTabItems(_ elements: [AXUIElement], depth: Int, into titles: inout [String]) {
+        guard depth < 3, titles.count < 80 else { return }
         for item in elements {
             let role: String = axAttribute(item, kAXRoleAttribute) ?? ""
             let subrole: String = axAttribute(item, kAXSubroleAttribute) ?? ""
             if role == "AXRadioButton" || subrole == "AXTabButton" {
                 let title: String = axAttribute(item, kAXTitleAttribute) ?? ""
-                let desc: String = axAttribute(item, kAXDescriptionAttribute) ?? ""
+                let tabDescription: String = axAttribute(item, kAXDescriptionAttribute) ?? ""
                 if !title.isEmpty {
-                    if !desc.isEmpty && MeetingMatcher.hasBrowserMediaBadge(desc) && !MeetingMatcher.hasBrowserMediaBadge(title) {
-                        out.append("\(title) - \(desc)")
+                    if !tabDescription.isEmpty && MeetingMatcher.hasBrowserMediaBadge(tabDescription) && !MeetingMatcher.hasBrowserMediaBadge(title) {
+                        titles.append("\(title) - \(tabDescription)")
                     } else {
-                        out.append(title)
+                        titles.append(title)
                     }
-                } else if !desc.isEmpty {
-                    out.append(desc)
+                } else if !tabDescription.isEmpty {
+                    titles.append(tabDescription)
                 }
             } else if role == "AXGroup" {
                 // Chrome Tab Groups nest AXTabButton items one level inside an AXGroup.
                 let nested: [AXUIElement] = axAttribute(item, kAXChildrenAttribute) ?? []
-                collectTabItems(nested, depth: depth + 1, into: &out)
+                collectTabItems(nested, depth: depth + 1, into: &titles)
             }
         }
     }

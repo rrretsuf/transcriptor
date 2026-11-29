@@ -5,15 +5,15 @@ import Testing
 @MainActor
 struct StoreTests {
     private func makeStore() throws -> (Store, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let directory = FileManager.default.temporaryDirectory
             .appending(component: "TranscriptorTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return (Store(directory: dir), dir)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return (Store(directory: directory), directory)
     }
 
     @Test func corruptConfigIsKeptIntactAndNeverOverwritten() throws {
-        let (store, dir) = try makeStore()
-        let configURL = dir.appending(component: "config.json")
+        let (store, directory) = try makeStore()
+        let configURL = directory.appending(component: "config.json")
         try Data("not json".utf8).write(to: configURL)
         #expect(store.load() == ["config"])
         #expect(store.configReadable == false)
@@ -22,15 +22,15 @@ struct StoreTests {
         #expect(String(decoding: try Data(contentsOf: configURL), as: UTF8.self) == "not json")
     }
 
-    @Test func meetingKeepsNameAndSpanAcrossReloadAndRename() throws {
-        let (store, dir) = try makeStore()
+    @Test func meetingKeepsNameAndTimeRangeAcrossReloadAndRename() throws {
+        let (store, directory) = try makeStore()
         store.load()
         let start = Date.now.addingTimeInterval(-3600)
         let id = try #require(try store.recordTranscript("hello team", durationMs: 1000, title: "Standup", startedAt: start))
         try store.recordTranscript("plain dictation", durationMs: 500)
         store.retitle(id, "Weekly standup")
 
-        let reloaded = Store(directory: dir)
+        let reloaded = Store(directory: directory)
         reloaded.load()
         let meeting = try #require(reloaded.history.first { $0.id == id })
         #expect(meeting.title == "Weekly standup")
@@ -45,7 +45,7 @@ struct StoreTests {
         #expect(store.config == Config.defaults)
     }
 
-    @Test func capDropsOnlyTheOldestDictationsNeverMeetingsOrFiles() throws {
+    @Test func limitRemovesOnlyTheOldestDictationsNeverMeetingsOrFiles() throws {
         let (store, _) = try makeStore()
         _ = store.load()
         let dictations = (0..<historyLimit).map {
@@ -63,24 +63,24 @@ struct StoreTests {
     }
 
     @Test func lastTranscriptUpdatesWhenHistoryDisabled() throws {
-        let (store, dir) = try makeStore()
+        let (store, directory) = try makeStore()
         _ = store.load()
         var config = store.config
         config.saveHistory = false
         try store.updateConfig(config)
         try store.recordTranscript("kept", durationMs: nil)
         #expect(store.lastTranscript == "kept")
-        #expect(FileManager.default.fileExists(atPath: dir.appending(component: "history.json").path) == false)
+        #expect(FileManager.default.fileExists(atPath: directory.appending(component: "history.json").path) == false)
     }
 
     @Test func atomicWriteProducesValidPrettyJSON() throws {
-        let (store, dir) = try makeStore()
+        let (store, directory) = try makeStore()
         _ = store.load()
         var config = store.config
         config.apiKey = "secret"
         config.hotkey = "Control+K"
         try store.saveConfig(config)
-        let raw = try String(decoding: Data(contentsOf: dir.appending(component: "config.json")), as: UTF8.self)
+        let raw = try String(decoding: Data(contentsOf: directory.appending(component: "config.json")), as: UTF8.self)
         #expect(raw.contains("\n")) // pretty-printed
         let object = try #require(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
         #expect(object["hotkey"] as? String == "Control+K")
@@ -88,6 +88,6 @@ struct StoreTests {
         #expect(object["apiKeyEnc"] == nil)
         // the file is readable again and no .tmp is left behind
         #expect(try JSONDecoder().decode(Config.self, from: Data(raw.utf8)).hotkey == "Control+K")
-        #expect(FileManager.default.fileExists(atPath: dir.appending(component: "config.json.tmp").path) == false)
+        #expect(FileManager.default.fileExists(atPath: directory.appending(component: "config.json.tmp").path) == false)
     }
 }

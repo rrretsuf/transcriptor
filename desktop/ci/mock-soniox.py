@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for the Soniox real-time socket, for end-to-end tests without a key.
+"""A simulation of the Soniox real-time socket, for end-to-end tests without a key.
 
 It speaks the same protocol: one JSON config, then 16 kHz s16le audio, then an
 empty text frame. For every half second of audio that is louder than silence it

@@ -1,6 +1,6 @@
 # The installer itself: install for this user without admin rights, run the
 # installed app, uninstall, and the data folder must still be there.
-#   pwsh ci/installed-windows.ps1 <setup.exe>
+#   pwsh ci/test-installer-windows.ps1 <setup.exe>
 param([Parameter(Mandatory)][string]$Setup)
 $ErrorActionPreference = "Stop"
 $installed = Join-Path $env:LOCALAPPDATA "Transcriptor"

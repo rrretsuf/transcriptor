@@ -4,11 +4,11 @@ Press a hotkey anywhere, speak, and the text lands at your cursor.
 Streaming speech-to-text through the [Soniox](https://soniox.com) real-time API.
 For macOS, Windows and Linux. Native Swift on the Mac, Rust elsewhere; no Electron.
 
-![The notch opens into an island with the live transcript while you talk](assets/notch.jpg)
+![The notch opens into a recording indicator with the live transcript while you talk](assets/notch.jpg)
 
 - Lives in the menu bar or tray — no dock icon, no window in the way.
-- On a Mac the notch is the UI: it springs open into an island while you talk, shows
-  the live transcript on one line, then retreats. On Windows and Linux a small pill
+- On a Mac the notch is the UI: it opens into a recording indicator while you talk, shows
+  the live transcript on one line, then retreats. On Windows and Linux a small indicator
   does the same at the top of the screen.
 - Pastes straight into whatever app you were typing in.
 - Every transcription is kept locally and searchable.
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/rrretsuf/transcriptor/main/install.
 
 **Windows** — run the installer; it needs no administrator rights. If SmartScreen
 says "Windows protected your PC", click **More info**, then **Run anyway**. If the
-pill says "Microphone unavailable", turn on Settings › Privacy & security ›
+indicator says "Microphone unavailable", turn on Settings › Privacy & security ›
 Microphone › "Let desktop apps access your microphone".
 
 **Linux** — install the .deb, or make the AppImage executable and run it:
@@ -61,7 +61,7 @@ chmod +x Transcriptor-linux-x86_64.AppImage && ./Transcriptor-linux-x86_64.AppIm
 
 On Wayland the desktop decides what an app may do. If it offers no shortcut
 portal, bind a key in your system settings to `transcriptor --toggle`. If it
-refuses a synthetic paste, the text stays on the clipboard and the pill says so.
+refuses a synthetic paste, the text stays on the clipboard and the indicator says so.
 
 Updating is the same: download and install the new version over the old one.
 Your transcriptions and settings live outside the app and stay where they are; a
@@ -125,7 +125,7 @@ At this pace a full month is ~13 hours of speech for about $1.60.
 | --- | --- |
 | Start / stop dictation | `⌥ Space` on macOS, `Ctrl Shift Space` on Windows and Linux (change it in Settings — click, press keys) |
 | Cancel without pasting | `Esc` |
-| Fold the island to a dot beside the notch | Click **−** on the island, **+** to unfold (remembered) |
+| Fold the indicator to a dot beside the notch | Click **−** on the indicator, **+** to unfold (remembered) |
 | Copy a past transcription | Click it in **All Transcriptions** |
 
 The menu bar icon animates while recording; its menu holds
@@ -138,7 +138,7 @@ The menu bar icon animates while recording; its menu holds
   track before upload, and the file is deleted from Soniox afterwards.
 - **Meeting** — automatically detects when a call starts (Google Meet, Zoom,
   Teams, Slack Huddles, FaceTime, Discord, Webex, and other native or web apps)
-  and offers a one-click pill with the meeting title prefilled. Records your
+  and offers a one-click banner with the meeting title prefilled. Records your
   microphone plus everything the computer plays, with or without headphones. Each
   change of voice starts a "Speaker N:" paragraph. Pause, continue, end; the full
   transcript is ready to copy. On macOS, the first meeting asks for the
@@ -210,7 +210,7 @@ ln -s "$PWD/skills/transcriptor" ~/.codex/skills/transcriptor
 ```
 hotkey → AVAudioEngine (16 kHz s16le, 40 ms chunks)
        → wss://stt-rt.soniox.com/transcribe-websocket
-       → final + partial tokens → notch island
+       → final + partial tokens → notch indicator
        → clipboard → ⌘V at the cursor
 ```
 

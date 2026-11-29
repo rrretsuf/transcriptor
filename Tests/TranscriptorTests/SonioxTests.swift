@@ -3,11 +3,11 @@ import Testing
 @testable import Transcriptor
 
 struct SonioxTests {
-    private typealias Incoming = SonioxClient.Incoming
-    private typealias Token = SonioxClient.Incoming.Token
+    private typealias ServerMessage = SonioxClient.ServerMessage
+    private typealias Token = SonioxClient.ServerMessage.Token
 
-    private func decode(_ json: String) throws -> Incoming {
-        try JSONDecoder().decode(Incoming.self, from: Data(json.utf8))
+    private func decode(_ json: String) throws -> ServerMessage {
+        try JSONDecoder().decode(ServerMessage.self, from: Data(json.utf8))
     }
 
     @Test func decodesTokenMessage() throws {
@@ -31,23 +31,23 @@ struct SonioxTests {
         #expect(try decode(#"{"finished":true}"#).finished == true)
     }
 
-    @Test func keepTokenDropsSpecials() {
+    @Test func shouldKeepTokenDropsSpecialTokens() {
         let end = Token(text: "<end>", is_final: true)
-        #expect(SonioxClient.keepToken(end, translateTo: "") == false)
-        #expect(SonioxClient.keepToken(end, translateTo: "en") == false)
-        #expect(SonioxClient.keepToken(Token(text: "hi", is_final: true), translateTo: "") == true)
+        #expect(SonioxClient.shouldKeepToken(end, translateTo: "") == false)
+        #expect(SonioxClient.shouldKeepToken(end, translateTo: "en") == false)
+        #expect(SonioxClient.shouldKeepToken(Token(text: "hi", is_final: true), translateTo: "") == true)
         for kept in ["<>", "<a>b>", "a<b>", " <end>"] {
-            #expect(SonioxClient.keepToken(Token(text: kept, is_final: true), translateTo: "") == true)
+            #expect(SonioxClient.shouldKeepToken(Token(text: kept, is_final: true), translateTo: "") == true)
         }
     }
 
     @Test func translationKeepsOnlyTranslatedTokens() {
-        // tests/session.cjs: originals are dropped when translateTo is set.
+        // Originals are dropped when translateTo is set.
         let original = Token(text: "izvirnik", is_final: true, translation_status: "original")
         let translated = Token(text: "translated", is_final: true, translation_status: "translation")
-        #expect(SonioxClient.keepToken(original, translateTo: "en") == false)
-        #expect(SonioxClient.keepToken(translated, translateTo: "en") == true)
-        #expect(SonioxClient.keepToken(original, translateTo: "") == true)
+        #expect(SonioxClient.shouldKeepToken(original, translateTo: "en") == false)
+        #expect(SonioxClient.shouldKeepToken(translated, translateTo: "en") == true)
+        #expect(SonioxClient.shouldKeepToken(original, translateTo: "") == true)
     }
 
     @Test func configMessageMatchesBuildConfig() throws {
@@ -106,9 +106,9 @@ struct SonioxTests {
         #expect(object["enable_speaker_diarization"] == nil)
     }
 
-    @Test func speakerMarkOnlyOnChange() {
+    @Test func speakerLabelOnlyOnChange() {
         var last: String?
-        let marks = ["1", "1", nil, "2", "2", "1"].map { SonioxClient.speakerMark($0, after: &last) }
-        #expect(marks == ["\n\nSpeaker 1: ", "", "", "\n\nSpeaker 2: ", "", "\n\nSpeaker 1: "])
+        let labels = ["1", "1", nil, "2", "2", "1"].map { SonioxClient.speakerLabel($0, after: &last) }
+        #expect(labels == ["\n\nSpeaker 1: ", "", "", "\n\nSpeaker 2: ", "", "\n\nSpeaker 1: "])
     }
 }

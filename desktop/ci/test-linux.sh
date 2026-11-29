@@ -16,20 +16,20 @@ if ! pactl info >/dev/null 2>&1; then
   pulseaudio --start --exit-idle-time=-1
   sleep 1
 fi
-if ! pactl list short sinks | grep -q micsink; then
+if ! pactl list short sinks | grep -q microphone_feed; then
   pactl load-module module-null-sink sink_name=speaker >/dev/null
-  pactl load-module module-null-sink sink_name=micsink >/dev/null
-  pactl load-module module-remap-source master=micsink.monitor source_name=mic >/dev/null
+  pactl load-module module-null-sink sink_name=microphone_feed >/dev/null
+  pactl load-module module-remap-source master=microphone_feed.monitor source_name=virtual_microphone >/dev/null
   pactl set-default-sink speaker
-  pactl set-default-source mic
+  pactl set-default-source virtual_microphone
 fi
 # An idle null sink sleeps up to two seconds before a new recorder gets data;
 # real hardware does not. A running low-latency recorder keeps it awake.
-pgrep -x parec >/dev/null || { (parec -d mic --latency-msec=10 >/dev/null 2>&1 &); (parec -d speaker.monitor --latency-msec=10 >/dev/null 2>&1 &); sleep 2; }
+pgrep -x parec >/dev/null || { (parec -d virtual_microphone --latency-msec=10 >/dev/null 2>&1 &); (parec -d speaker.monitor --latency-msec=10 >/dev/null 2>&1 &); sleep 2; }
 espeak-ng -s 120 -w "$XDG_RUNTIME_DIR/count.wav" "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
 
 echo "== self-test, with speech playing into the microphone"
-(paplay --device=micsink "$XDG_RUNTIME_DIR/count.wav" &)
+(paplay --device=microphone_feed "$XDG_RUNTIME_DIR/count.wav" &)
 sleep 0.3
 TRANSCRIPTOR_DATA_DIR=$(mktemp -d) TRANSCRIPTOR_EXPECT_AUDIO=mic "$BIN" --selftest
 sleep 6
@@ -41,11 +41,11 @@ TRANSCRIPTOR_DATA_DIR=$(mktemp -d) TRANSCRIPTOR_EXPECT_AUDIO=system "$BIN" --sel
 sleep 6
 
 echo "== hotkey and paste into another app"
-"$HERE/e2e-linux.sh" "$BIN"
+"$HERE/end-to-end-linux.sh" "$BIN"
 
-echo "== dictation from the microphone and a meeting from system audio, against a stand-in for Soniox"
+echo "== dictation from the microphone and a meeting from system audio, against a simulation of Soniox"
 python3 "$HERE/mock-soniox.py" 8765 &
-MOCK=$!
+SIMULATOR=$!
 sleep 1
-SONIOX_API_KEY=mock TRANSCRIPTOR_SONIOX_URL=ws://127.0.0.1:8765 EXPECT=heard "$HERE/e2e-linux.sh" "$BIN"
-kill $MOCK 2>/dev/null || true
+SONIOX_API_KEY=mock TRANSCRIPTOR_SONIOX_URL=ws://127.0.0.1:8765 EXPECT=heard "$HERE/end-to-end-linux.sh" "$BIN"
+kill $SIMULATOR 2>/dev/null || true

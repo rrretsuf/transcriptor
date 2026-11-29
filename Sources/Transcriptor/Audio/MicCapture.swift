@@ -5,7 +5,7 @@ import Foundation
 import ObjCTry
 
 // Raw microphone capture. Voice processing (echo cancellation) is deliberately
-// off: its duplex unit ducks other apps' audio and wedges the shared device on
+// off: its duplex unit ducks other apps' audio and blocks the shared device on
 // macOS 26, and dictation has nothing to echo-cancel. Soniox handles noise.
 //
 // start/stop and device restarts run on the main thread; the tap state is either

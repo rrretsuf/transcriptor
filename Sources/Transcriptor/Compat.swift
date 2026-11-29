@@ -3,13 +3,13 @@ import SwiftUI
 // What macOS 13 and 14 lack: newer systems keep the effect, older ones get the plain version.
 
 extension AnyTransition {
-    @MainActor static var blurOrFade: AnyTransition {
+    @MainActor static var blurReplaceOrOpacity: AnyTransition {
         if #available(macOS 14, *) { AnyTransition(.blurReplace) } else { .opacity }
     }
 }
 
 extension View {
-    @ViewBuilder func bounce(on value: some Equatable) -> some View {
+    @ViewBuilder func symbolBounce(on value: some Equatable) -> some View {
         if #available(macOS 14, *) { symbolEffect(.bounce, value: value) } else { self }
     }
 
@@ -18,7 +18,7 @@ extension View {
     }
 
     /// Opens at the bottom and stays there as text grows.
-    @ViewBuilder func followsBottom() -> some View {
+    @ViewBuilder func scrollAnchoredToBottom() -> some View {
         if #available(macOS 15, *) {
             defaultScrollAnchor(.bottom, for: .initialOffset).defaultScrollAnchor(.bottom, for: .sizeChanges)
         } else if #available(macOS 14, *) {
@@ -27,15 +27,15 @@ extension View {
     }
 
     /// A large capsule button; macOS 13 has neither the shape nor the size.
-    @ViewBuilder func pill() -> some View {
+    @ViewBuilder func largeCapsuleButton() -> some View {
         if #available(macOS 14, *) { buttonBorderShape(.capsule).controlSize(.extraLarge) } else { controlSize(.large) }
     }
 
-    @ViewBuilder func noWritingTools() -> some View {
+    @ViewBuilder func writingToolsDisabled() -> some View {
         if #available(macOS 15, *) { writingToolsBehavior(.disabled) } else { self }
     }
 
-    @ViewBuilder func changed<V: Equatable>(_ value: V, _ action: @escaping (V) -> Void) -> some View {
+    @ViewBuilder func onValueChange<V: Equatable>(_ value: V, _ action: @escaping (V) -> Void) -> some View {
         if #available(macOS 14, *) { onChange(of: value) { action($1) } } else { onChange(of: value, perform: action) }
     }
 }

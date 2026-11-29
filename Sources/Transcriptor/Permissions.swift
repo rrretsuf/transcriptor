@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import AVFoundation
 
-// The three grants the app lives on. Microphone and Accessibility have public
+// The three permissions the app depends on. Microphone and Accessibility have public
 // APIs; System Audio Recording has none, so its status comes from the TCC
 // framework that System Settings itself uses. Without it the status is unknown
 // and the first meeting triggers the system prompt as before.
@@ -10,8 +10,8 @@ import AVFoundation
 enum Permission: CaseIterable {
     case microphone, accessibility, systemAudio
 
-    private static var accessibilityAsked = false
-    private static var screenAsked = false
+    private static var accessibilityRequested = false
+    private static var screenRecordingRequested = false
     /// Before macOS 14.2 meetings hear the Mac through ScreenCaptureKit, behind Screen Recording.
     private static let usesScreenRecording = { if #available(macOS 14.2, *) { false } else { true } }()
     static var systemAudioName: String { usesScreenRecording ? "Screen Recording" : "System Audio" }
@@ -37,22 +37,22 @@ enum Permission: CaseIterable {
             }
         case .accessibility:
             // The system dialog appears once per launch; a second ask goes straight to the pane.
-            guard !Self.accessibilityAsked else { return openSettings() }
-            Self.accessibilityAsked = true
+            guard !Self.accessibilityRequested else { return openSettings() }
+            Self.accessibilityRequested = true
             // The literal is the documented value of kAXTrustedCheckOptionPrompt,
             // which Swift 6 refuses to read as a global var.
             AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         case .systemAudio:
             if Self.usesScreenRecording {
-                guard !Self.screenAsked else { return openSettings() }
-                Self.screenAsked = true
+                guard !Self.screenRecordingRequested else { return openSettings() }
+                Self.screenRecordingRequested = true
                 CGRequestScreenCaptureAccess()
                 return
             }
             // Refused earlier: macOS will not ask again, only the pane can change it.
             guard let request = TCC.request, TCC.preflight?(TCC.audioCapture, nil) == 2 else { return openSettings() }
-            await withCheckedContinuation { done in
-                request(TCC.audioCapture, nil) { _ in done.resume() }
+            await withCheckedContinuation { continuation in
+                request(TCC.audioCapture, nil) { _ in continuation.resume() }
             }
             // Still unanswered means no prompt came up.
             if TCC.preflight?(TCC.audioCapture, nil) == 2 { openSettings() }

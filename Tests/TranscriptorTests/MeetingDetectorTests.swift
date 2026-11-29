@@ -300,11 +300,11 @@ struct MeetingDetectorTests {
         #expect(tracker.step(detected: generic) == .none)
 
         // A short gap keeps it closed; ~30 s without the call means it ended.
-        for _ in 0..<(MeetingTracker.forgetDismissAfterMisses - 1) { #expect(tracker.step(detected: nil) == .none) }
+        for _ in 0..<(MeetingTracker.dismissalResetMissCount - 1) { #expect(tracker.step(detected: nil) == .none) }
         #expect(tracker.step(detected: titled) == .none)
-        for _ in 0..<MeetingTracker.forgetDismissAfterMisses { #expect(tracker.step(detected: nil) == .none) }
+        for _ in 0..<MeetingTracker.dismissalResetMissCount { #expect(tracker.step(detected: nil) == .none) }
 
-        // Next call pops up again.
+        // The next call shows the banner again.
         #expect(tracker.step(detected: titled) == .show(titled))
     }
 
@@ -325,7 +325,7 @@ struct MeetingDetectorTests {
         // Recording ends while the call goes on: no banner.
         #expect(tracker.step(detected: meet) == .none)
         // The call ends, and the same recurring meeting comes back the next day.
-        for _ in 0..<MeetingTracker.forgetDismissAfterMisses { #expect(tracker.step(detected: nil) == .none) }
+        for _ in 0..<MeetingTracker.dismissalResetMissCount { #expect(tracker.step(detected: nil) == .none) }
         #expect(tracker.step(detected: meet) == .show(meet))
     }
 
@@ -339,7 +339,7 @@ struct MeetingDetectorTests {
         #expect(tracker.step(detected: meet) == .none)
     }
 
-    @Test func trackerKeepsSureTitleOverLaterGuess() {
+    @Test func trackerKeepsHighConfidenceTitleOverLaterLowConfidenceMatch() {
         var tracker = MeetingTracker()
         let meet = DetectedMeeting(id: "google-meet:sync", source: "Google Meet", title: "Sync", isGenericTitle: false, highConfidence: true)
         let guess = DetectedMeeting(id: "web:chrome:docs", source: "Google Chrome", title: "Docs", isGenericTitle: false, highConfidence: false)

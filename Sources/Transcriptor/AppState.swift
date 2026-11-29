@@ -4,7 +4,7 @@ import AVFoundation
 import Foundation
 import ServiceManagement
 
-// Global so other types (NotchSurface, tests) can use them without inheriting
+// Global so other types (NotchIndicator, tests) can use them without inheriting
 // the AppState actor isolation.
 enum Phase { case idle, recording, finishing }
 
@@ -17,8 +17,8 @@ final class AppState: ObservableObject {
 
     let store = Store()
     let hotkeys = Hotkeys()
-    let surface = NotchSurface()
-    let tapWatcher = TapWatcher()
+    let indicator = NotchIndicator()
+    let tapMonitor = ModifierTapMonitor()
     let files: FileTranscription
     let meeting: Meeting
     let meetingDetector = MeetingDetector()
@@ -31,13 +31,13 @@ final class AppState: ObservableObject {
 
     var config: Config { store.config }
 
-    private var forwards: [AnyCancellable] = []
+    private var subscriptions: [AnyCancellable] = []
 
     init() {
         files = FileTranscription(store: store)
         meeting = Meeting(store: store)
         // Views read settings, history and the meeting's status through AppState.
-        forwards = [
+        subscriptions = [
             store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() },
             meeting.$status.sink { [weak self] status in
                 guard let self else { return }
@@ -52,9 +52,9 @@ final class AppState: ObservableObject {
         wireMeetingDetection()
     }
 
-    func forgetKey() { apiKey = nil }
+    func clearCachedAPIKey() { apiKey = nil }
 
-    /// Lent by the tray label view; agent apps must activate before a window can come forward.
+    /// Provided by the tray label view; agent apps must activate before a window can come forward.
     var openSettings: (() -> Void)?
     var openWindow: ((String) -> Void)?
 
@@ -131,12 +131,12 @@ final class AppState: ObservableObject {
         store.flushConfig()
     }
 
-    /// Island minus / plus: fold the island down to the notch's height, remembered.
+    /// Indicator minus / plus: fold the indicator down to the notch's height, remembered.
     func setNotchMinimized(_ minimized: Bool) {
         var next = config
         next.notchMinimized = minimized
         store.stage(next)
-        surface.setMinimized(minimized)
+        indicator.setMinimized(minimized)
     }
 
     // Reapplied on every launch: a reinstall by build.sh can drop the login item.
@@ -153,7 +153,7 @@ final class AppState: ObservableObject {
     func registerHotkey() -> Bool {
         hotkeys.unregisterAll()
         if state != .idle { registerCancelKeys() }
-        applyTapWatcher()
+        applyTapMonitor()
         if Hotkeys.parseTap(config.hotkey) != nil { return true }
         return hotkeys.register(config.hotkey) { [weak self] in self?.toggle() }
     }
@@ -168,12 +168,12 @@ final class AppState: ObservableObject {
     /// While a new hotkey is being recorded; registerHotkey() resumes.
     func suspendHotkey() {
         hotkeys.unregisterAll()
-        tapWatcher.stop()
+        tapMonitor.stop()
     }
 
     // tap:<modifier>:<count> needs a CGEvent watcher; Carbon cannot express it.
-    private func applyTapWatcher() {
-        guard let wanted = Hotkeys.parseTap(config.hotkey) else { return tapWatcher.stop() }
+    private func applyTapMonitor() {
+        guard let wanted = Hotkeys.parseTap(config.hotkey) else { return tapMonitor.stop() }
         // An event tap opened without Accessibility makes macOS ask for Input
         // Monitoring instead. The welcome window registers again once it is granted.
         guard Permission.accessibility.granted else {
@@ -181,14 +181,14 @@ final class AppState: ObservableObject {
                 notify("Hotkey needs Accessibility",
                        "Allow Transcriptor under Privacy › Accessibility, then start it again.")
             }
-            return tapWatcher.stop()
+            return tapMonitor.stop()
         }
-        tapWatcher.onTap = { [weak self] modifier, count in
+        tapMonitor.onTap = { [weak self] modifier, count in
             guard modifier == wanted.modifier, count >= wanted.count else { return false }
             self?.toggle()
             return true
         }
-        tapWatcher.start()
+        tapMonitor.start()
     }
 
     /// Escape cancels any phase; Option+X only while recording, so it never swallows typing otherwise.
@@ -210,15 +210,15 @@ final class AppState: ObservableObject {
         beginSession()
     }
 
-    /// Warm everything a session needs so the hotkey only has to flip a switch.
+    /// Preload everything a session needs so the hotkey only has to start it.
     func prepare() {
         Task.detached(priority: .utility) { [weak self] in
             let key = Keychain.get(Keychain.Account.soniox)
             await MainActor.run { self?.apiKey = key }
         }
-        // Mic capture is deliberately not warmed here: the engine only runs
+        // Mic capture is deliberately not preloaded here: the engine only runs
         // during a dictation, so the audio device stays free while idle.
-        SonioxClient.warm()
+        SonioxClient.preconnect()
     }
 
     private func beginSession() {
@@ -232,17 +232,17 @@ final class AppState: ObservableObject {
             }
             return
         }
-        // The island opens on this very frame; mic and socket catch up behind it.
+        // The indicator opens on this very frame; mic and socket catch up behind it.
         starting = true
         state = .recording
         target = NSWorkspace.shared.frontmostApplication?.localizedName
-        surface.show(minimized: config.notchMinimized)
+        indicator.show(minimized: config.notchMinimized)
         Task {
             defer { starting = false }
             if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
                 guard await AVCaptureDevice.requestAccess(for: .audio) else {
                     state = .idle
-                    surface.fail("Microphone access is off")
+                    indicator.showError("Microphone access is off")
                     notify("Microphone blocked", "Allow microphone access in System Settings › Privacy.")
                     return
                 }
@@ -252,9 +252,9 @@ final class AppState: ObservableObject {
             guard state == .recording else { return } // cancelled while asking
             let session = Session(mic: mic)
             session.onTranscript = { [weak self] final, partial in
-                self?.surface.update(final: final, partial: partial)
+                self?.indicator.update(final: final, partial: partial)
             }
-            session.onLevel = { [weak self] rms in self?.surface.level(rms) }
+            session.onLevel = { [weak self] rms in self?.indicator.setLevel(rms) }
             session.onAutostop = { [weak self] in self?.stop() }
             session.onResult = { [weak self] text, ms in self?.handleResult(text: text, durationMs: ms) }
             session.onError = { [weak self] message, text, ms in
@@ -266,7 +266,7 @@ final class AppState: ObservableObject {
                 registerCancelKeys()
             } catch {
                 state = .idle
-                surface.fail("Microphone unavailable")
+                indicator.showError("Microphone unavailable")
                 notify("Could not start dictation", error.localizedDescription)
             }
         }
@@ -277,7 +277,7 @@ final class AppState: ObservableObject {
         guard let session else { return cancel() } // stopped before the mic was up
         hotkeys.unregister(Self.cancelHotkey)
         state = .finishing
-        surface.finishing()
+        indicator.showFinishing()
         session.stop()
     }
 
@@ -287,7 +287,7 @@ final class AppState: ObservableObject {
         session?.cancel()
         session = nil
         state = .idle
-        surface.idle()
+        indicator.hide()
     }
 
     /* --------------------------------- results ---------------------------------- */
@@ -297,10 +297,10 @@ final class AppState: ObservableObject {
         unregisterCancelKeys()
         session = nil
         state = .idle
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return surface.fail("No speech detected") }
-        surface.idle()
-        recordAndPaste(clean, durationMs: durationMs)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return indicator.showError("No speech detected") }
+        indicator.hide()
+        recordAndPaste(trimmed, durationMs: durationMs)
     }
 
     /// Paste first: the history write is disk I/O the user shouldn't wait on.
@@ -314,20 +314,20 @@ final class AppState: ObservableObject {
     }
 
     /// Network or Soniox failure. Whatever was already transcribed is not lost:
-    /// it is pasted like a normal result. The island carries the message; a
+    /// it is pasted like a normal result. The indicator carries the message; a
     /// banner only appears when there is nothing to paste.
     func handleError(message: String, text: String, durationMs: Double) {
         guard state != .idle else { return }
         unregisterCancelKeys()
         session = nil
         state = .idle
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty {
-            surface.fail(message)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            indicator.showError(message)
             notify("Transcription failed", message)
         } else {
-            surface.fail("Connection lost — partial text pasted")
-            recordAndPaste(clean, durationMs: durationMs)
+            indicator.showError("Connection lost — partial text pasted")
+            recordAndPaste(trimmed, durationMs: durationMs)
         }
     }
 }

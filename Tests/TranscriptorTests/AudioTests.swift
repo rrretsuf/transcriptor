@@ -38,7 +38,7 @@ struct PCMChunkerTests {
 
 struct SilenceDetectorTests {
     @Test func silenceMustBeContinuousNotAccumulated() {
-        // Port of tests/session.cjs: quiet speech resets the silence timer.
+        // Quiet speech resets the silence timer.
         var detector = SilenceDetector(thresholdMs: 1500)
         var now = 1000.0
         #expect(detector.feed(rms: 0.1, now: now) == false)  // speech
@@ -53,7 +53,7 @@ struct SilenceDetectorTests {
 
     @Test func noTriggerBeforeSpeech() {
         var detector = SilenceDetector(thresholdMs: 500)
-        for i in 0..<20 { #expect(detector.feed(rms: 0, now: Double(i * 1000)) == false) }
+        for second in 0..<20 { #expect(detector.feed(rms: 0, now: Double(second * 1000)) == false) }
     }
 
     @Test func triggersOnlyOnceAndResetRestarts() {

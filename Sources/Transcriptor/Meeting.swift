@@ -14,23 +14,23 @@ final class Meeting: ObservableObject {
     @Published private(set) var startedAt: Date?
     @Published private(set) var endedAt: Date?
     private var savedID: String?
-    @Published private(set) var problem: String?
-    @Published private(set) var text = ""          // closed segments
-    @Published private(set) var live = ""          // the open segment, partial words included
-    @Published private var elapsedBefore = 0.0     // seconds recorded in closed segments
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var closedSegmentsText = ""
+    @Published private(set) var openSegmentText = ""   // partial words included
+    @Published private var closedSegmentsDuration = 0.0 // seconds
     @Published private(set) var segmentStart: Date?
 
     private let store: Store
     private var session: Session?
-    private var open = 0                // sessions still waiting for their final words
+    private var pendingSessionCount = 0 // sessions still waiting for their final words
 
     init(store: Store) { self.store = store }
 
-    var transcript: String { Self.join(text, live) }
+    var transcript: String { Self.joinParagraphs(closedSegmentsText, openSegmentText) }
     var isActive: Bool { status == .recording || status == .paused || status == .finishing }
 
     func elapsed(at now: Date) -> TimeInterval {
-        elapsedBefore + (segmentStart.map { now.timeIntervalSince($0) } ?? 0)
+        closedSegmentsDuration + (segmentStart.map { now.timeIntervalSince($0) } ?? 0)
     }
 
     func start(title initialTitle: String? = nil) {
@@ -39,39 +39,39 @@ final class Meeting: ObservableObject {
             let trimmed = initialTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { title = trimmed }
         }
-        text = ""
-        live = ""
-        problem = nil
-        elapsedBefore = 0
+        closedSegmentsText = ""
+        openSegmentText = ""
+        errorMessage = nil
+        closedSegmentsDuration = 0
         savedID = nil
         startedAt = .now
-        begin()
+        startSegment()
     }
 
     func togglePause() {
         switch status {
         case .recording:
-            close()
+            stopSegment()
             status = .paused
         case .paused:
-            begin()
+            startSegment()
         default: break
         }
     }
 
     func end() {
         guard status == .recording || status == .paused else { return }
-        close()
+        stopSegment()
         status = .finishing
-        if open == 0 { complete() }
+        if pendingSessionCount == 0 { saveTranscript() }
     }
 
     func reset() {
         guard !isActive else { return }
         status = .idle
         title = ""
-        text = ""
-        live = ""
+        closedSegmentsText = ""
+        openSegmentText = ""
     }
 
     /// Renaming after the end updates the saved entry too.
@@ -85,9 +85,9 @@ final class Meeting: ObservableObject {
         return name.isEmpty ? "Untitled meeting" : name
     }
 
-    private func begin() {
+    private func startSegment() {
         guard let apiKey = Keychain.get(Keychain.Account.soniox), !apiKey.isEmpty else {
-            problem = "Add your Soniox API key in Settings first."
+            errorMessage = "Add your Soniox API key in Settings first."
             status = .paused
             return
         }
@@ -98,65 +98,65 @@ final class Meeting: ObservableObject {
         // and its teardown must not stop this one's microphone.
         let session = Session(mic: MicCapture(systemAudio: SystemAudio()))
         session.onTranscript = { [weak self] final, partial in
-            self?.live = Session.collapse(final + " " + partial)
+            self?.openSegmentText = Session.collapse(final + " " + partial)
         }
-        session.onResult = { [weak self, weak session] text, _ in self?.closed(session, text: text) }
+        session.onResult = { [weak self, weak session] text, _ in self?.segmentDidFinish(session, text: text) }
         session.onError = { [weak self, weak session] message, text, _ in
-            self?.closed(session, text: text, error: message)
+            self?.segmentDidFinish(session, text: text, error: message)
         }
         do {
             try session.start(config: config, apiKey: apiKey)
         } catch {
-            problem = error.localizedDescription
+            errorMessage = error.localizedDescription
             status = .paused
             return
         }
         self.session = session
-        open += 1
-        problem = nil
+        pendingSessionCount += 1
+        errorMessage = nil
         segmentStart = .now
         status = .recording
     }
 
-    /// Stops listening now; the segment's last words arrive in `closed`.
-    private func close() {
-        if let segmentStart { elapsedBefore += Date.now.timeIntervalSince(segmentStart) }
+    /// Stops listening now; the segment's last words arrive in `segmentDidFinish`.
+    private func stopSegment() {
+        if let segmentStart { closedSegmentsDuration += Date.now.timeIntervalSince(segmentStart) }
         segmentStart = nil
         session?.stop()
     }
 
-    private func closed(_ finished: Session?, text segment: String, error: String? = nil) {
-        open -= 1
-        text = Self.join(text, segment)
-        let current = finished === session
-        if current {
+    private func segmentDidFinish(_ finished: Session?, text segment: String, error: String? = nil) {
+        pendingSessionCount -= 1
+        closedSegmentsText = Self.joinParagraphs(closedSegmentsText, segment)
+        let isCurrentSession = finished === session
+        if isCurrentSession {
             session = nil
-            live = ""
+            openSegmentText = ""
         }
-        if status == .finishing, open == 0 { return complete() }
-        // A dropped connection mid-meeting reconnects on its own; a dead one waits for the user.
-        guard current, status == .recording, let error else { return }
-        if let segmentStart { elapsedBefore += Date.now.timeIntervalSince(segmentStart) }
+        if status == .finishing, pendingSessionCount == 0 { return saveTranscript() }
+        // A dropped connection mid-meeting reconnects on its own; a failed one waits for the user.
+        guard isCurrentSession, status == .recording, let error else { return }
+        if let segmentStart { closedSegmentsDuration += Date.now.timeIntervalSince(segmentStart) }
         segmentStart = nil
         if segment.isEmpty {
-            problem = error
+            errorMessage = error
             status = .paused
         } else {
-            begin()
+            startSegment()
         }
     }
 
-    private func complete() {
+    private func saveTranscript() {
         status = .done
         endedAt = .now
-        let final = transcript
-        guard !final.isEmpty else { return }
-        savedID = try? store.recordTranscript(final, durationMs: (elapsedBefore * 1000).rounded(),
+        let finalTranscript = transcript
+        guard !finalTranscript.isEmpty else { return }
+        savedID = try? store.recordTranscript(finalTranscript, durationMs: (closedSegmentsDuration * 1000).rounded(),
                                               title: displayTitle, startedAt: startedAt)
     }
 
     /// Every segment opens with its own "Speaker N:", so each starts a paragraph.
-    private static func join(_ a: String, _ b: String) -> String {
+    private static func joinParagraphs(_ a: String, _ b: String) -> String {
         a.isEmpty ? b : b.isEmpty ? a : a + "\n\n" + b
     }
 }

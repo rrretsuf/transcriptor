@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 pub const SONIOX: &str = "soniox";
 
-fn fallback(dir: &Path, account: &str) -> PathBuf {
+fn fallback_path(dir: &Path, account: &str) -> PathBuf {
     dir.join(format!("{account}.key"))
 }
 
@@ -23,14 +23,14 @@ pub fn get(dir: &Path, account: &str) -> Option<String> {
             return Some(key);
         }
     }
-    let key = std::fs::read_to_string(fallback(dir, account)).ok()?;
+    let key = std::fs::read_to_string(fallback_path(dir, account)).ok()?;
     let key = key.trim();
     (!key.is_empty()).then(|| key.to_string())
 }
 
 /// An empty key removes it.
 pub fn set(dir: &Path, account: &str, key: &str) -> Result<(), String> {
-    let file = fallback(dir, account);
+    let file = fallback_path(dir, account);
     #[cfg(not(target_os = "macos"))]
     if let Some(entry) = entry(account) {
         if key.is_empty() {

@@ -59,15 +59,15 @@ async fn send_paste_keys() -> bool {
         MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
     };
     // A modifier still held from the hotkey would turn Ctrl+V into another shortcut.
-    let held = || [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0);
+    let modifier_held = || [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0);
     for _ in 0..40 {
-        if !held() {
+        if !modifier_held() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     // With the scan code as a real keyboard sends it: some apps read that, not the virtual key.
-    let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+    let key_input = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -79,10 +79,10 @@ async fn send_paste_keys() -> bool {
         },
     };
     let inputs = [
-        key(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
-        key(VK_V, KEYBD_EVENT_FLAGS(0)),
-        key(VK_V, KEYEVENTF_KEYUP),
-        key(VK_CONTROL, KEYEVENTF_KEYUP),
+        key_input(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
+        key_input(VK_V, KEYBD_EVENT_FLAGS(0)),
+        key_input(VK_V, KEYEVENTF_KEYUP),
+        key_input(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     sent as usize == inputs.len()

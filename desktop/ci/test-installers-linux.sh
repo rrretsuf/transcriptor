@@ -1,7 +1,7 @@
 #!/bin/bash
 # The installers themselves: install the .deb, run the installed app, remove it,
 # and the data folder must still be there. Then the AppImage must start as it is.
-#   xvfb-run -a dbus-run-session -- ci/installed-linux.sh <folder with the installers>
+#   xvfb-run -a dbus-run-session -- ci/test-installers-linux.sh <folder with the installers>
 set -euo pipefail
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}/Transcriptor
 

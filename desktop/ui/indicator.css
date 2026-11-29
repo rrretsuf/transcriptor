@@ -10,7 +10,7 @@ body {
   -webkit-user-select: none;
   cursor: default;
 }
-#pill {
+#indicator {
   display: flex;
   align-items: center;
   height: 44px;
@@ -23,16 +23,16 @@ body {
   transform-origin: 50% 0;
   transition: transform .42s cubic-bezier(.3, 1.35, .5, 1), opacity .22s ease-out;
 }
-#pill.hidden { transform: translateY(-14px) scale(.6); opacity: 0; transition: transform .28s cubic-bezier(.4, 0, 1, 1), opacity .2s ease-in; }
+#indicator.hidden { transform: translateY(-14px) scale(.6); opacity: 0; transition: transform .28s cubic-bezier(.4, 0, 1, 1), opacity .2s ease-in; }
 
 #bars { display: flex; align-items: center; gap: 3px; height: 26px; flex: none; }
 #bars b { width: 3px; height: 5px; border-radius: 1.5px; background: #fff; transition: height .09s ease-out; }
-.finishing #bars b { animation: wave 1s ease-in-out infinite; background: rgba(255, 255, 255, .7); }
+.finishing #bars b { animation: bar-wave 1s ease-in-out infinite; background: rgba(255, 255, 255, .7); }
 .finishing #bars b:nth-child(2) { animation-delay: .12s; }
 .finishing #bars b:nth-child(3) { animation-delay: .24s; }
 .finishing #bars b:nth-child(4) { animation-delay: .36s; }
 .finishing #bars b:nth-child(5) { animation-delay: .48s; }
-@keyframes wave { 0%, 100% { height: 5px; } 50% { height: 18px; } }
+@keyframes bar-wave { 0%, 100% { height: 5px; } 50% { height: 18px; } }
 .fail #bars { display: none; }
 
 #text {
@@ -53,5 +53,5 @@ body {
 .fail #text.clipped { -webkit-mask-image: linear-gradient(to left, transparent, #000 28px); mask-image: linear-gradient(to left, transparent, #000 28px); }
 
 @media (prefers-reduced-motion: reduce) {
-  #pill, #text, #bars b { transition-duration: .01s; animation: none; }
+  #indicator, #text, #bars b { transition-duration: .01s; animation: none; }
 }

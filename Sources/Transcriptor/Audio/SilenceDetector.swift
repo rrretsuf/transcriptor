@@ -1,7 +1,7 @@
 import Foundation
 
-// Port of the silence logic in pill.js onAudioChunk: `now` is a monotonic
-// timestamp in milliseconds (systemUptime * 1000), matching performance.now().
+// Automatic stop after silence. `now` is a monotonic timestamp in milliseconds
+// (systemUptime * 1000).
 struct SilenceDetector {
     static let speechRMS = 0.02
     static let silenceRMS = 0.012

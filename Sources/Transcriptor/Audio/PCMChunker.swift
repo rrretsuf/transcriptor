@@ -1,6 +1,6 @@
 import Foundation
 
-// 640 samples = 40 ms at 16 kHz, matching pcm-processor.js.
+// 640 samples = 40 ms at 16 kHz.
 struct PCMChunker {
     static let size = 640
 
@@ -9,17 +9,17 @@ struct PCMChunker {
     private var energy = 0.0
 
     mutating func feed(_ samples: UnsafeBufferPointer<Float>) -> [(pcm: Data, rms: Float)] {
-        var out: [(pcm: Data, rms: Float)] = []
+        var chunks: [(pcm: Data, rms: Float)] = []
         for sample in samples {
-            let s = max(-1, min(1, sample))
-            energy += Double(s * s)
-            buffer[count] = Int16((s < 0 ? s * 0x8000 : s * 0x7fff).rounded(.towardZero))
+            let clamped = max(-1, min(1, sample))
+            energy += Double(clamped * clamped)
+            buffer[count] = Int16((clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff).rounded(.towardZero))
             count += 1
             if count == Self.size {
-                out.append(emit())
+                chunks.append(emit())
             }
         }
-        return out
+        return chunks
     }
 
     mutating func flush() -> (pcm: Data, rms: Float)? {

@@ -68,7 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_garbage_and_mac_taps() {
+    fn rejects_malformed_accelerators_and_mac_tap_hotkeys() {
         for hotkey in ["garbage++x", "Control+", "", "Nope", "tap:Command:2", "Control+C+Shift"] {
             assert!(parse(hotkey).is_none(), "{hotkey}");
             assert!(!usable(hotkey), "{hotkey}");

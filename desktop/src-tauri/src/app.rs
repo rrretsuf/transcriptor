@@ -3,7 +3,7 @@ use crate::history::Kind;
 use crate::paste::{self, Outcome};
 use crate::soniox::{run_session, Control, Event};
 use crate::store::{NewEntry, Store};
-use crate::{audio, hotkey, keystore, meeting::Meeting, meeting_detect::MeetingTracker, shell};
+use crate::{audio, hotkey, keystore, meeting::Meeting, meeting_detection::MeetingTracker, shell};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,7 +41,7 @@ pub struct App {
     pub unreadable: Vec<&'static str>,
     pub store: Mutex<Store>,
     pub meeting: Mutex<Meeting>,
-    pub meeting_detect: Mutex<MeetingTracker>,
+    pub meeting_tracker: Mutex<MeetingTracker>,
     pub file: Mutex<FileJob>,
     /// Why the hotkey does not work, for Settings and onboarding to show.
     pub hotkey_problem: Mutex<Option<String>>,
@@ -51,7 +51,7 @@ pub struct App {
     pub view: Mutex<String>,
     key: Mutex<Option<String>>,
     dictation: Mutex<Dictation>,
-    pill: AtomicU64,
+    indicator_generation: AtomicU64,
 }
 
 impl App {
@@ -62,14 +62,14 @@ impl App {
             unreadable,
             store: Mutex::new(store),
             meeting: Mutex::new(Meeting::default()),
-            meeting_detect: Mutex::new(MeetingTracker::default()),
+            meeting_tracker: Mutex::new(MeetingTracker::default()),
             file: Mutex::new(FileJob { status: json!({ "status": "idle" }), task: None }),
             hotkey_problem: Mutex::new(None),
             portal_hotkey: Mutex::new(None),
             view: Mutex::new(String::new()),
             key: Mutex::new(None),
             dictation: Mutex::new(Dictation { phase: Phase::Idle, control: None, target: None, generation: 0 }),
-            pill: AtomicU64::new(0),
+            indicator_generation: AtomicU64::new(0),
         })
     }
 
@@ -191,8 +191,8 @@ impl App {
             dictation.target = shell::foreground_app();
             dictation.generation
         };
-        // The pill opens at once; microphone and socket catch up behind it.
-        self.show_pill(json!({ "state": "recording" }));
+        // The indicator opens at once; microphone and socket catch up behind it.
+        self.show_indicator(json!({ "state": "recording" }));
         self.set_cancel_key(true);
         shell::state_changed(self);
 
@@ -233,7 +233,7 @@ impl App {
         match control {
             Some(control) => {
                 let _ = control.send(Control::Stop);
-                self.update_pill(json!({ "state": "finishing" }));
+                self.update_indicator(json!({ "state": "finishing" }));
                 shell::state_changed(self);
             }
             None => self.cancel(), // stopped before the microphone was up
@@ -253,7 +253,7 @@ impl App {
             dictation.phase = Phase::Idle;
         }
         self.set_cancel_key(false);
-        self.hide_pill(json!({ "state": "idle" }), Duration::from_millis(350));
+        self.hide_indicator(json!({ "state": "idle" }), Duration::from_millis(350));
         shell::state_changed(self);
     }
 
@@ -267,7 +267,7 @@ impl App {
             dictation.phase = Phase::Idle;
         }
         self.set_cancel_key(false);
-        self.hide_pill(json!({ "state": "fail", "message": message }), Duration::from_millis(2600));
+        self.hide_indicator(json!({ "state": "fail", "message": message }), Duration::from_millis(2600));
         shell::state_changed(self);
     }
 
@@ -277,12 +277,12 @@ impl App {
         }
         match event {
             Event::Transcript { final_text, partial } => {
-                self.update_pill(json!({ "state": "transcript", "final": final_text, "partial": partial }))
+                self.update_indicator(json!({ "state": "transcript", "final": final_text, "partial": partial }))
             }
-            Event::Level(rms) => self.update_pill(json!({ "state": "level", "level": rms })),
+            Event::Level(rms) => self.update_indicator(json!({ "state": "level", "level": rms })),
             Event::Stopping => {
                 self.dictation.lock().unwrap().phase = Phase::Finishing;
-                self.update_pill(json!({ "state": "finishing" }));
+                self.update_indicator(json!({ "state": "finishing" }));
                 shell::state_changed(self);
             }
             Event::Done { text, duration_ms, error } => self.finish(generation, text, duration_ms, error),
@@ -290,7 +290,7 @@ impl App {
     }
 
     /// A network or Soniox failure does not lose what was already transcribed:
-    /// it is pasted like a normal result and the pill says what happened.
+    /// it is pasted like a normal result and the indicator says what happened.
     fn finish(self: &Arc<Self>, generation: u64, text: String, duration_ms: f64, error: Option<String>) {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -322,8 +322,8 @@ impl App {
                 _ => None,
             };
             match note {
-                Some(note) => app.hide_pill(json!({ "state": "fail", "message": note }), Duration::from_millis(2600)),
-                None => app.hide_pill(json!({ "state": "idle" }), Duration::from_millis(350)),
+                Some(note) => app.hide_indicator(json!({ "state": "fail", "message": note }), Duration::from_millis(2600)),
+                None => app.hide_indicator(json!({ "state": "idle" }), Duration::from_millis(350)),
             }
             let entry =
                 NewEntry { text: &text, duration_ms: Some(duration_ms), title: None, started_at: None, kind: Kind::Dictation, app: target };
@@ -333,29 +333,29 @@ impl App {
         });
     }
 
-    /* ---------------------------------- pill --------------------------------- */
+    /* ------------------------------- indicator ------------------------------- */
 
-    fn show_pill(&self, payload: serde_json::Value) {
-        self.pill.fetch_add(1, Ordering::SeqCst);
-        shell::show_pill(&self.handle);
-        self.update_pill(payload);
+    fn show_indicator(&self, payload: serde_json::Value) {
+        self.indicator_generation.fetch_add(1, Ordering::SeqCst);
+        shell::show_indicator(&self.handle);
+        self.update_indicator(payload);
     }
 
-    fn update_pill(&self, payload: serde_json::Value) {
-        let _ = self.handle.emit_to("pill", "pill", payload);
+    fn update_indicator(&self, payload: serde_json::Value) {
+        let _ = self.handle.emit_to("indicator", "indicator", payload);
     }
 
     /// Shows the closing state, then takes the window away unless a new
     /// dictation claimed it in the meantime.
-    fn hide_pill(self: &Arc<Self>, payload: serde_json::Value, after: Duration) {
-        let generation = self.pill.fetch_add(1, Ordering::SeqCst) + 1;
-        self.update_pill(payload);
+    fn hide_indicator(self: &Arc<Self>, payload: serde_json::Value, after: Duration) {
+        let generation = self.indicator_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.update_indicator(payload);
         let app = self.clone();
         spawn(async move {
             tokio::time::sleep(after).await;
-            if app.pill.load(Ordering::SeqCst) == generation {
-                app.update_pill(json!({ "state": "hidden" }));
-                shell::hide_pill(&app.handle);
+            if app.indicator_generation.load(Ordering::SeqCst) == generation {
+                app.update_indicator(json!({ "state": "hidden" }));
+                shell::hide_indicator(&app.handle);
             }
         });
     }
