@@ -1,8 +1,8 @@
 import Foundation
 
-// 1:1 port of the socket half of pill.js: config on open, audio queued while
-// connecting, "" terminator + finish timer, bufferedAmount guard via an
-// in-flight send counter (URLSessionWebSocketTask has no bufferedAmount).
+// Soniox real-time socket: config on open, audio queued while connecting, ""
+// terminator and finish timer, and a send counter that limits buffered audio
+// (URLSessionWebSocketTask reports no buffered amount).
 @MainActor
 final class SonioxClient {
     enum Event {
@@ -23,8 +23,8 @@ final class SonioxClient {
 
     private var task: URLSessionWebSocketTask?
     private var state = State.connecting
-    private var queue: [Data] = []
-    private var inFlight = 0
+    private var pendingAudio: [Data] = []
+    private var pendingSendCount = 0
     private var finalized = false
     private var translateTo = ""
     private var lastSpeaker: String?
@@ -58,9 +58,9 @@ final class SonioxClient {
             guard let self, self.state == .connecting else { return }
             self.connectTimeout?.cancel()
             self.state = .open
-            let queued = self.queue
-            self.queue = []
-            for pcm in queued { self.sendNow(pcm) }
+            let queued = self.pendingAudio
+            self.pendingAudio = []
+            for pcm in queued { self.sendImmediately(pcm) }
             if self.finalized { self.sendTerminator() }
         }
 
@@ -68,7 +68,7 @@ final class SonioxClient {
             while let self, self.state != .done, let task = self.task {
                 do {
                     guard case .string(let text) = try await task.receive() else { continue }
-                    self.handle(Data(text.utf8))
+                    self.handleMessage(Data(text.utf8))
                 } catch {
                     if self.state == .connecting { self.fail("Soniox unreachable") }
                     else if self.state == .open { self.fail("Connection closed before transcription completed") }
@@ -87,23 +87,22 @@ final class SonioxClient {
     func send(pcm: Data) {
         switch state {
         case .connecting:
-            if queue.count * Self.chunkBytes >= Self.maxBufferBytes {
+            if pendingAudio.count * Self.chunkBytes >= Self.maxBufferBytes {
                 return fail("Connection is too slow")
             }
-            queue.append(pcm)
+            pendingAudio.append(pcm)
         case .open:
-            if inFlight * Self.chunkBytes > Self.maxBufferBytes {
+            if pendingSendCount * Self.chunkBytes > Self.maxBufferBytes {
                 return fail("Connection is too slow")
             }
-            sendNow(pcm)
+            sendImmediately(pcm)
         case .done:
             break
         }
     }
 
     /// Sends the "" terminator once audio has stopped; if the socket is still
-    /// connecting it is sent right after the queued audio on open (pill.js
-    /// `stopping && captureStopped → finalizeStream()` in onopen).
+    /// connecting it is sent right after the queued audio once the socket opens.
     func finalize() {
         guard !finalized, state != .done else { return }
         finalized = true
@@ -116,12 +115,12 @@ final class SonioxClient {
         teardown()
     }
 
-    private func sendNow(_ pcm: Data) {
+    private func sendImmediately(_ pcm: Data) {
         guard let task else { return }
-        inFlight += 1
+        pendingSendCount += 1
         Task { [weak self] in
             _ = try? await task.send(.data(pcm))
-            self?.inFlight -= 1
+            self?.pendingSendCount -= 1
         }
     }
 
@@ -135,8 +134,8 @@ final class SonioxClient {
         }
     }
 
-    private func handle(_ data: Data) {
-        guard let message = try? decoder.decode(Incoming.self, from: data) else { return }
+    private func handleMessage(_ data: Data) {
+        guard let message = try? decoder.decode(ServerMessage.self, from: data) else { return }
         if let code = message.error_code {
             fail(message.error_message ?? "Soniox error \(code.value)")
             return
@@ -144,8 +143,8 @@ final class SonioxClient {
         if let tokens = message.tokens {
             var final = "", pending = ""
             var speaker = lastSpeaker
-            for token in tokens where Self.keepToken(token, translateTo: translateTo) {
-                let text = Self.speakerMark(token.speaker, after: &speaker) + token.text
+            for token in tokens where Self.shouldKeepToken(token, translateTo: translateTo) {
+                let text = Self.speakerLabel(token.speaker, after: &speaker) + token.text
                 if token.is_final {
                     final += text
                     lastSpeaker = speaker
@@ -176,14 +175,14 @@ final class SonioxClient {
         openTask?.cancel()
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
-        queue = []
+        pendingAudio = []
         continuation?.finish()
         continuation = nil
     }
 
-    // A throwaway connection caches DNS + TLS so the next real one resumes
-    // instead of paying a full handshake (pill.js warmSocket).
-    nonisolated static func warm() {
+    // A short-lived connection caches DNS and TLS so the next real one resumes
+    // instead of performing a full handshake.
+    nonisolated static func preconnect() {
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
         let close: @Sendable () -> Void = { task.cancel(with: .normalClosure, reason: nil) }
@@ -233,7 +232,7 @@ final class SonioxClient {
     }
 
     /// Soniox error_code arrives as a string or a number depending on the error.
-    struct FlexibleCode: Decodable {
+    struct ErrorCode: Decodable {
         let value: String
         init(from decoder: Decoder) throws {
             let container = try decoder.singleValueContainer()
@@ -243,7 +242,7 @@ final class SonioxClient {
         }
     }
 
-    struct Incoming: Decodable {
+    struct ServerMessage: Decodable {
         struct Token: Decodable {
             var text = ""
             var is_final = false
@@ -252,21 +251,21 @@ final class SonioxClient {
         }
         var tokens: [Token]?
         var finished: Bool?
-        var error_code: FlexibleCode?
+        var error_code: ErrorCode?
         var error_message: String?
     }
 
     /// A new paragraph with "Speaker N:" wherever the voice changes. Soniox only
     /// sends speakers when diarization is on, so dictation never gets a label.
-    nonisolated static func speakerMark(_ speaker: String?, after last: inout String?) -> String {
+    nonisolated static func speakerLabel(_ speaker: String?, after last: inout String?) -> String {
         guard let speaker, speaker != last else { return "" }
         last = speaker
         return "\n\nSpeaker \(speaker): "
     }
 
-    /// pill.js keepToken: drop "<end>"-style specials; when translating, only
+    /// Drops "<end>"-style special tokens; when translating, only
     /// translated tokens are kept.
-    nonisolated static func keepToken(_ token: Incoming.Token, translateTo: String) -> Bool {
+    nonisolated static func shouldKeepToken(_ token: ServerMessage.Token, translateTo: String) -> Bool {
         let text = token.text
         if text.count > 2, text.first == "<", text.last == ">", !text.dropFirst().dropLast().contains(">") { return false }
         if translateTo.isEmpty { return true }

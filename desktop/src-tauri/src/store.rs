@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_drops_only_the_oldest_dictations() {
+    fn history_limit_removes_only_the_oldest_dictations() {
         let (mut store, _) = temp_store();
         store.load();
         let mut history: Vec<Entry> = (0..HISTORY_LIMIT)

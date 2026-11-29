@@ -48,7 +48,7 @@ impl Chunker {
 /// `now` is a monotonic timestamp in milliseconds.
 pub struct SilenceDetector {
     threshold_ms: f64,
-    heard_speech: bool,
+    speech_detected: bool,
     silence_start: f64,
 }
 
@@ -57,7 +57,7 @@ impl SilenceDetector {
     const SILENCE_RMS: f64 = 0.012;
 
     pub fn new(threshold_ms: f64) -> Self {
-        Self { threshold_ms, heard_speech: false, silence_start: 0.0 }
+        Self { threshold_ms, speech_detected: false, silence_start: 0.0 }
     }
 
     /// True once when continuous silence outlasts the threshold after speech was
@@ -67,7 +67,7 @@ impl SilenceDetector {
             return false;
         }
         if rms > Self::SPEECH_RMS {
-            self.heard_speech = true;
+            self.speech_detected = true;
             self.silence_start = 0.0;
             return false;
         }
@@ -75,7 +75,7 @@ impl SilenceDetector {
             self.silence_start = 0.0;
             return false;
         }
-        if !self.heard_speech {
+        if !self.speech_detected {
             return false;
         }
         if self.silence_start == 0.0 {
@@ -91,7 +91,7 @@ impl SilenceDetector {
 
     #[cfg(test)]
     fn reset(&mut self) {
-        self.heard_speech = false;
+        self.speech_detected = false;
         self.silence_start = 0.0;
     }
 }
@@ -101,7 +101,7 @@ impl SilenceDetector {
 pub struct Resampler {
     step: f64,
     cutoff: f32,
-    half: usize,
+    half_width: usize,
     history: VecDeque<f32>,
     position: f64,
 }
@@ -112,18 +112,18 @@ impl Resampler {
     pub fn new(input_rate: u32) -> Self {
         let step = f64::from(input_rate) / f64::from(SAMPLE_RATE);
         let cutoff = (1.0 / step).min(1.0) as f32;
-        let half = (Self::ZERO_CROSSINGS / cutoff).ceil() as usize;
-        Self { step, cutoff, half, history: std::iter::repeat_n(0.0, half).collect(), position: 0.0 }
+        let half_width = (Self::ZERO_CROSSINGS / cutoff).ceil() as usize;
+        Self { step, cutoff, half_width, history: std::iter::repeat_n(0.0, half_width).collect(), position: 0.0 }
     }
 
     pub fn process(&mut self, input: &[f32], output: &mut Vec<f32>) {
         self.history.extend(input);
-        let half = self.half as f64;
-        // history[0] is input sample -half; `position` is the next output's place in input samples.
-        while self.position + half + 1.0 < (self.history.len() - self.half) as f64 {
-            let center = self.position + half;
-            let first = (center - half).ceil() as usize;
-            let last = (center + half).floor() as usize;
+        let half_width = self.half_width as f64;
+        // history[0] is input sample -half_width; `position` is the next output's place in input samples.
+        while self.position + half_width + 1.0 < (self.history.len() - self.half_width) as f64 {
+            let center = self.position + half_width;
+            let first = (center - half_width).ceil() as usize;
+            let last = (center + half_width).floor() as usize;
             let mut sum = 0.0;
             for i in first..=last {
                 sum += self.history[i] * self.kernel(i as f32 - center as f32);
@@ -131,17 +131,17 @@ impl Resampler {
             output.push(sum);
             self.position += self.step;
         }
-        let drop = (self.position.floor() as usize).min(self.history.len().saturating_sub(2 * self.half));
-        self.history.drain(..drop);
-        self.position -= drop as f64;
+        let consumed = (self.position.floor() as usize).min(self.history.len().saturating_sub(2 * self.half_width));
+        self.history.drain(..consumed);
+        self.position -= consumed as f64;
     }
 
     fn kernel(&self, x: f32) -> f32 {
-        let half = self.half as f32;
-        if x.abs() >= half {
+        let half_width = self.half_width as f32;
+        if x.abs() >= half_width {
             return 0.0;
         }
-        let window = 0.5 + 0.5 * (PI * x / half).cos();
+        let window = 0.5 + 0.5 * (PI * x / half_width).cos();
         let t = PI * x * self.cutoff;
         let sinc = if t.abs() < 1e-6 { 1.0 } else { t.sin() / t };
         self.cutoff * sinc * window

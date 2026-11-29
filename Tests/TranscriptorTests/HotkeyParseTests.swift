@@ -35,7 +35,7 @@ struct HotkeyParseTests {
     }
 
     @Test(arguments: ["garbage++x", "Command+", "", "Nope"])
-    func rejectsGarbage(accelerator: String) {
+    func rejectsMalformedAccelerator(accelerator: String) {
         #expect(Hotkeys.parseAccelerator(accelerator) == nil)
     }
 

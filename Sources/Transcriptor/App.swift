@@ -49,8 +49,8 @@ struct TranscriptorApp: App {
 
 }
 
-// The tray label is the one view alive from launch, so it lends AppState the
-// scene's window actions.
+// The tray label is the one view alive from launch, so it provides AppState
+// with the scene's window actions.
 private struct TrayLabel: View {
     @ObservedObject var state: AppState
     @Environment(\.openWindow) private var openWindow
@@ -59,7 +59,7 @@ private struct TrayLabel: View {
         Image(nsImage: Self.trayImage(active: state.state != .idle || state.meeting.status == .recording))
             .background {
                 TrayAnchor(state: state)
-                if #available(macOS 14, *) { SettingsLender(state: state) }
+                if #available(macOS 14, *) { SettingsActionProvider(state: state) }
             }
             .onAppear { state.openWindow = { openWindow(id: $0) } }
     }
@@ -73,8 +73,8 @@ private struct TrayLabel: View {
         let total = CGFloat(heights.count) * width + CGFloat(heights.count - 1) * gap
         let image = NSImage(size: size, flipped: false) { rect in
             var x = (rect.width - total) / 2
-            for h in heights {
-                let bar = NSRect(x: x, y: (rect.height - h) / 2, width: width, height: h)
+            for height in heights {
+                let bar = NSRect(x: x, y: (rect.height - height) / 2, width: width, height: height)
                 NSBezierPath(roundedRect: bar, xRadius: width / 2, yRadius: width / 2).fill()
                 x += width + gap
             }
@@ -91,7 +91,7 @@ private struct MenuContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("\(firstItemLabel)  \(Hotkeys.display(state.config.hotkey))") { state.toggle() }
+        Button("\(dictationItemLabel)  \(Hotkeys.display(state.config.hotkey))") { state.toggle() }
             .disabled(state.state == .finishing)
         Button("Copy Last Transcription") {
             _ = Paste.writeClipboard(state.store.lastTranscript)
@@ -125,7 +125,7 @@ private struct MenuContent: View {
         openWindow(id: id)
     }
 
-    private var firstItemLabel: String {
+    private var dictationItemLabel: String {
         switch state.state {
         case .recording: "Stop Dictation"
         case .finishing: "Finishing…"
@@ -151,9 +151,9 @@ private struct TrayAnchor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-// macOS 14 killed the showSettingsWindow: selector that macOS 13 still answers.
+// macOS 14 removed the showSettingsWindow: selector that macOS 13 still answers.
 @available(macOS 14, *)
-private struct SettingsLender: View {
+private struct SettingsActionProvider: View {
     let state: AppState
     @Environment(\.openSettings) private var openSettings
 
@@ -188,11 +188,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The hotkey is the product; register it before anything that can wait a frame.
         appState.registerHotkeyOrNotify()
         appState.applyLaunchAtLogin()
-        // Paint the island once (invisible, inside the notch) so the first session is instant.
-        appState.surface.install()
-        appState.surface.onMinimize = { [appState] in appState.setNotchMinimized($0) }
+        // Paint the indicator once (invisible, inside the notch) so the first session is instant.
+        appState.indicator.install()
+        appState.indicator.onMinimize = { [appState] in appState.setNotchMinimized($0) }
         appState.applyMeetingDetection()
-        // Warm mic, key and TLS shortly after launch so the first hotkey is as fast as the tenth.
+        // Preload the key and the TLS session shortly after launch so the first hotkey is as fast as the tenth.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [appState] in
             appState.prepare()
             // A new user meets the permissions one by one in the welcome window,

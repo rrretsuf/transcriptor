@@ -3,37 +3,37 @@ import SwiftUI
 // The two windows that work with longer audio: a dropped file and a live
 // meeting. Both end on the same transcript panel, so copying looks the same.
 
-private let stateChange = Animation.spring(response: 0.45, dampingFraction: 0.86)
+private let statusTransition = Animation.spring(response: 0.45, dampingFraction: 0.86)
 
 // MARK: - File
 
 struct FileView: View {
     @ObservedObject var files: FileTranscription
-    @State private var targeted = false
-    @State private var choosing = false
+    @State private var isDropTargeted = false
+    @State private var isChoosingFile = false
 
     var body: some View {
         ZStack {
             switch files.status {
             case .idle:
-                dropZone.transition(.blurOrFade)
-            case .working(let stage):
-                Working(title: files.fileName, detail: label(stage)) { files.reset() }
-                    .transition(.blurOrFade)
+                dropZone.transition(.blurReplaceOrOpacity)
+            case .processing(let stage):
+                ProgressPanel(title: files.fileName, detail: label(stage)) { files.reset() }
+                    .transition(.blurReplaceOrOpacity)
             case .done(let text):
-                TranscriptPanel(text: text, again: ("New File", files.reset))
-                    .transition(.blurOrFade)
+                TranscriptPanel(text: text, restartAction: ("New File", files.reset))
+                    .transition(.blurReplaceOrOpacity)
             case .failed(let message):
                 EmptyState(title: "Could not transcribe", systemImage: "exclamationmark.triangle", description: message) {
-                    Button("Try Another File", action: files.reset).glassButton()
+                    Button("Try Another File", action: files.reset).glassButtonStyle()
                 }
-                .transition(.blurOrFade)
+                .transition(.blurReplaceOrOpacity)
             }
         }
         .padding(20)
         .frame(minWidth: 420, minHeight: 340)
-        .animation(stateChange, value: files.status)
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.audio, .audiovisualContent]) { result in
+        .animation(statusTransition, value: files.status)
+        .fileImporter(isPresented: $isChoosingFile, allowedContentTypes: [.audio, .audiovisualContent]) { result in
             if case .success(let url) = result { files.start(url) }
         }
     }
@@ -42,8 +42,8 @@ struct FileView: View {
         VStack(spacing: 14) {
             Image(systemName: "waveform.badge.plus")
                 .font(.system(size: 44, weight: .light))
-                .foregroundStyle(targeted ? Color.accentColor : .secondary)
-                .bounce(on: targeted)
+                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                .symbolBounce(on: isDropTargeted)
             VStack(spacing: 4) {
                 Text("Drop audio or video").font(.title3.weight(.semibold))
                 Text("or click to choose a file").foregroundStyle(.secondary)
@@ -52,19 +52,19 @@ struct FileView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-            shape.fill(Color.accentColor.opacity(targeted ? 0.08 : 0))
-            shape.strokeBorder(targeted ? Color.accentColor : .secondary.opacity(0.35),
+            shape.fill(Color.accentColor.opacity(isDropTargeted ? 0.08 : 0))
+            shape.strokeBorder(isDropTargeted ? Color.accentColor : .secondary.opacity(0.35),
                                style: StrokeStyle(lineWidth: 1.5, dash: [7, 6]))
         }
-        .scaleEffect(targeted ? 1.015 : 1)
-        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: targeted)
+        .scaleEffect(isDropTargeted ? 1.015 : 1)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isDropTargeted)
         .contentShape(.rect)
-        .onTapGesture { choosing = true }
+        .onTapGesture { isChoosingFile = true }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first else { return false }
             files.start(url)
             return true
-        } isTargeted: { targeted = $0 }
+        } isTargeted: { isDropTargeted = $0 }
     }
 
     private func label(_ stage: SonioxFiles.Stage) -> String {
@@ -76,14 +76,14 @@ struct FileView: View {
     }
 }
 
-private struct Working: View {
+private struct ProgressPanel: View {
     let title: String
     let detail: String
     let cancel: () -> Void
 
     var body: some View {
         VStack(spacing: 18) {
-            WaveBars()
+            WaveformBars()
             VStack(spacing: 4) {
                 Text(title)
                     .font(.headline)
@@ -94,22 +94,22 @@ private struct Working: View {
                     .contentTransition(.opacity)
                     .animation(.easeOut(duration: 0.2), value: detail)
             }
-            Button("Cancel", action: cancel).glassButton()
+            Button("Cancel", action: cancel).glassButtonStyle()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-/// The tray icon's five bars, breathing while Soniox works.
-private struct WaveBars: View {
+/// The tray icon's five bars, rising and falling while Soniox works.
+private struct WaveformBars: View {
     var body: some View {
         TimelineView(.animation) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
+            let time = context.date.timeIntervalSinceReferenceDate
             HStack(spacing: 5) {
-                ForEach(0..<5, id: \.self) { i in
+                ForEach(0..<5, id: \.self) { index in
                     Capsule()
                         .fill(.tint)
-                        .frame(width: 6, height: 12 + 30 * (0.5 + 0.5 * sin(t * 4.2 - Double(i) * 0.75)))
+                        .frame(width: 6, height: 12 + 30 * (0.5 + 0.5 * sin(time * 4.2 - Double(index) * 0.75)))
                 }
             }
             .frame(height: 44)
@@ -132,7 +132,7 @@ struct MeetingView: View {
         }
         .padding(20)
         .frame(minWidth: 420, minHeight: 360)
-        .animation(stateChange, value: meeting.status)
+        .animation(statusTransition, value: meeting.status)
     }
 
     @ViewBuilder private var content: some View {
@@ -145,29 +145,29 @@ struct MeetingView: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                 Button("Start Recording", systemImage: "record.circle") { meeting.start() }
-                    .glassButton(prominent: true)
+                    .glassButtonStyle(prominent: true)
                     .tint(.red)
                     .controlSize(.large)
             }
             .frame(maxWidth: 320)
-            .transition(.blurOrFade)
+            .transition(.blurReplaceOrOpacity)
         case .done:
             VStack(alignment: .leading, spacing: 12) {
                 if let start = meeting.startedAt, let end = meeting.endedAt {
-                    Text(meetingSpan(start, end)).foregroundStyle(.secondary)
+                    Text(meetingTimeRange(start, end)).foregroundStyle(.secondary)
                 }
-                TranscriptPanel(text: meeting.transcript, again: ("New Meeting", {
+                TranscriptPanel(text: meeting.transcript, restartAction: ("New Meeting", {
                     meeting.reset()
                     meeting.start()
                 }))
             }
-            .transition(.blurOrFade)
+            .transition(.blurReplaceOrOpacity)
         case .recording, .paused, .finishing:
-            live.transition(.blurOrFade)
+            recordingView.transition(.blurReplaceOrOpacity)
         }
     }
 
-    private var live: some View {
+    private var recordingView: some View {
         let paused = meeting.status == .paused
         return VStack(spacing: 16) {
             HStack(spacing: 10) {
@@ -184,16 +184,16 @@ struct MeetingView: View {
                 }
             }
             ScrollView {
-                Text(tail.isEmpty ? "Words appear here as people speak." : tail)
-                    .foregroundStyle(tail.isEmpty ? .secondary : .primary)
+                Text(recentTranscript.isEmpty ? "Words appear here as people speak." : recentTranscript)
+                    .foregroundStyle(recentTranscript.isEmpty ? .secondary : .primary)
                     .lineSpacing(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
             }
-            .followsBottom()
+            .scrollAnchoredToBottom()
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            if let problem = meeting.problem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
+            if let errorMessage = meeting.errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -204,18 +204,18 @@ struct MeetingView: View {
                         .replacesSymbol()
                         .frame(minWidth: 96)
                 }
-                .glassButton()
+                .glassButtonStyle()
                 Button(action: meeting.end) {
                     Label("End", systemImage: "stop.fill").frame(minWidth: 72)
                 }
-                .glassButton(prominent: true)
+                .glassButtonStyle(prominent: true)
                 .tint(.red)
             }
             .controlSize(.large)
             .disabled(meeting.status == .finishing)
         }
         .animation(.snappy, value: meeting.status)
-        .animation(.snappy, value: meeting.problem)
+        .animation(.snappy, value: meeting.errorMessage)
     }
 
     private var title: String {
@@ -226,13 +226,13 @@ struct MeetingView: View {
         }
     }
 
-    /// The live view shows the recent stretch; the finished transcript shows everything.
+    /// The recording view shows the most recent text; the finished transcript shows everything.
     /// Re-laying out an hour of text on every partial word would make typing elsewhere stutter.
-    private var tail: String {
+    private var recentTranscript: String {
         let text = meeting.transcript
         guard text.count > 3000 else { return text }
-        let cut = text.suffix(3000)
-        return "…" + (cut.firstIndex(of: " ").map { cut[$0...] } ?? cut)
+        let recentText = text.suffix(3000)
+        return "…" + (recentText.firstIndex(of: " ").map { recentText[$0...] } ?? recentText)
     }
 }
 
@@ -253,18 +253,18 @@ private struct TitleField: View {
                 .opacity(focused ? 0 : 1)
                 .animation(.easeOut(duration: 0.15), value: focused)
         }
-        .changed(focused) { if !$0 { meeting.commitTitle() } }
+        .onValueChange(focused) { if !$0 { meeting.commitTitle() } }
         .onDisappear { meeting.commitTitle() }
     }
 }
 
 /// "Oct 13 · 14:05 – 15:12"
-func meetingSpan(_ start: Date, _ end: Date) -> String {
+func meetingTimeRange(_ start: Date, _ end: Date) -> String {
     let time = Date.FormatStyle(date: .omitted, time: .shortened)
     return "\(start.formatted(.dateTime.month().day())) · \(start.formatted(time)) – \(end.formatted(time))"
 }
 
-/// Blinks while recording, with a ring rippling out like a broadcast light.
+/// Blinks while recording, with a ring that expands and fades out.
 private struct RecordingDot: View {
     let active: Bool
 
@@ -285,9 +285,9 @@ private struct RecordingDot: View {
                 if active {
                     Circle()
                         .stroke(.red, lineWidth: 1.5)
-                        .phaseAnimator([false, true]) { ring, out in
-                            ring.scaleEffect(out ? 2.6 : 1).opacity(out ? 0 : 0.7)
-                        } animation: { out in out ? .easeOut(duration: 1.4) : nil }
+                        .phaseAnimator([false, true]) { ring, expanded in
+                            ring.scaleEffect(expanded ? 2.6 : 1).opacity(expanded ? 0 : 0.7)
+                        } animation: { expanded in expanded ? .easeOut(duration: 1.4) : nil }
                 }
             }
             .phaseAnimator([true, false]) { dot, bright in
@@ -300,7 +300,7 @@ private struct RecordingDot: View {
 
 private struct TranscriptPanel: View {
     let text: String
-    let again: (title: String, action: () -> Void)
+    let restartAction: (title: String, action: () -> Void)
 
     var body: some View {
         VStack(spacing: 14) {
@@ -319,7 +319,7 @@ private struct TranscriptPanel: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button(again.title, action: again.action).glassButton()
+                Button(restartAction.title, action: restartAction.action).glassButtonStyle()
                 CopyButton(text: text).disabled(text.isEmpty)
             }
             .controlSize(.large)
@@ -347,7 +347,7 @@ struct CopyButton: View {
                 .replacesSymbol()
                 .frame(minWidth: 72)
         }
-        .glassButton(prominent: true)
+        .glassButtonStyle(prominent: true)
         .animation(.snappy, value: copied)
     }
 }

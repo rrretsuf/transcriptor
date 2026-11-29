@@ -2,22 +2,22 @@ import SwiftUI
 
 // First launch: key, hotkey, permissions, one real dictation. Each page asks
 // for one thing, and the last one proves the whole chain works before the
-// window closes and the app retreats to the menu bar.
+// window closes and the app continues in the menu bar.
 
 struct OnboardingView: View {
     @ObservedObject var state: AppState
     @State private var step = Step.key
 
-    private enum Step: Int, CaseIterable { case key, hotkey, permissions, trial }
+    private enum Step: Int, CaseIterable { case key, hotkey, permissions, testDictation }
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
                 switch step {
-                case .key: KeyPage(state: state, next: next).transition(.blurOrFade)
-                case .hotkey: HotkeyPage(state: state, next: next).transition(.blurOrFade)
-                case .permissions: PermissionsPage(state: state, next: next).transition(.blurOrFade)
-                case .trial: TrialPage(state: state, next: finish).transition(.blurOrFade)
+                case .key: KeyPage(state: state, next: next).transition(.blurReplaceOrOpacity)
+                case .hotkey: HotkeyPage(state: state, next: next).transition(.blurReplaceOrOpacity)
+                case .permissions: PermissionsPage(state: state, next: next).transition(.blurReplaceOrOpacity)
+                case .testDictation: TestDictationPage(state: state, next: finish).transition(.blurReplaceOrOpacity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,16 +60,16 @@ struct OnboardingView: View {
 
 // MARK: - Layout
 
-private struct Page<Hero: View, Content: View, Action: View>: View {
+private struct Page<Illustration: View, Content: View, Action: View>: View {
     let title: String
     let subtitle: String
-    @ViewBuilder var hero: Hero
+    @ViewBuilder var illustration: Illustration
     @ViewBuilder var content: Content
     @ViewBuilder var action: Action
 
     var body: some View {
         VStack(spacing: 0) {
-            hero.frame(height: 96)
+            illustration.frame(height: 96)
             Text(title)
                 .font(.system(size: 26, weight: .bold, design: .rounded))
                 .padding(.top, 18)
@@ -110,14 +110,14 @@ private struct PrimaryButton: View {
         Button(action: action) {
             Text(title).fontWeight(.semibold).frame(maxWidth: .infinity)
         }
-        .glassButton(prominent: prominent)
-        .pill()
+        .glassButtonStyle(prominent: prominent)
+        .largeCapsuleButton()
         .keyboardShortcut(.defaultAction)
         .disabled(disabled)
     }
 }
 
-private let field = RoundedRectangle(cornerRadius: 12, style: .continuous)
+private let fieldShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
 
 // MARK: - Key
 
@@ -127,7 +127,7 @@ private struct KeyPage: View {
     @State private var key = ""
     @State private var saved = false
     @State private var checking = false
-    @State private var problem: String?
+    @State private var errorMessage: String?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -152,16 +152,16 @@ private struct KeyPage: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 44)
-                .background(.quaternary.opacity(0.6), in: field)
-                .overlay(field.strokeBorder(problem == nil ? .clear : .red.opacity(0.6)))
-                if let problem {
-                    Text(problem).font(.callout).foregroundStyle(.red).transition(.opacity)
+                .background(.quaternary.opacity(0.6), in: fieldShape)
+                .overlay(fieldShape.strokeBorder(errorMessage == nil ? .clear : .red.opacity(0.6)))
+                if let errorMessage {
+                    Text(errorMessage).font(.callout).foregroundStyle(.red).transition(.opacity)
                 } else {
                     Link("Get a key at console.soniox.com", destination: URL(string: "https://console.soniox.com")!)
                         .font(.callout)
                 }
             }
-            .animation(.easeOut(duration: 0.18), value: problem)
+            .animation(.easeOut(duration: 0.18), value: errorMessage)
         } action: {
             PrimaryButton(title: checking ? "Checking…" : "Continue",
                           disabled: checking || (key.isEmpty && !saved), action: submit)
@@ -170,7 +170,7 @@ private struct KeyPage: View {
             saved = !(Keychain.get(Keychain.Account.soniox) ?? "").isEmpty
             focused = true
         }
-        .changed(key) { _ in problem = nil }
+        .onValueChange(key) { _ in errorMessage = nil }
     }
 
     private func submit() {
@@ -184,13 +184,13 @@ private struct KeyPage: View {
             case true?:
                 do {
                     try Keychain.set(candidate, account: Keychain.Account.soniox)
-                    state.forgetKey()
+                    state.clearCachedAPIKey()
                     next()
                 } catch {
-                    problem = "The key could not be saved to your Keychain."
+                    errorMessage = "The key could not be saved to your Keychain."
                 }
-            case false?: problem = "Soniox did not accept this key."
-            case nil: problem = "Soniox could not be reached. Check your connection."
+            case false?: errorMessage = "Soniox did not accept this key."
+            case nil: errorMessage = "Soniox could not be reached. Check your connection."
             }
         }
     }
@@ -202,11 +202,11 @@ private struct HotkeyPage: View {
     @ObservedObject var state: AppState
     let next: () -> Void
     @StateObject private var capture = KeyCapture()
-    @State private var taken = false
+    @State private var hotkeyUnavailable = false
     @State private var hovering = false
 
-    private static let taps = [("Double-tap ⌘", "tap:Command:2"), ("Double-tap ⌥", "tap:Option:2"),
-                               ("Double-tap fn", "tap:Fn:2")]
+    private static let doubleTapPresets = [("Double-tap ⌘", "tap:Command:2"), ("Double-tap ⌥", "tap:Option:2"),
+                                            ("Double-tap fn", "tap:Fn:2")]
 
     var body: some View {
         Page(title: "Choose your hotkey",
@@ -231,14 +231,14 @@ private struct HotkeyPage: View {
                     .font(.system(size: 18, weight: .medium, design: .rounded))
                     .frame(maxWidth: .infinity)
                     .frame(height: 72)
-                    .background(.quaternary.opacity(hovering || capture.recording ? 0.9 : 0.6), in: field)
-                    .overlay(field.strokeBorder(.tint.opacity(capture.recording ? 1 : 0), lineWidth: 2))
-                    .contentShape(field)
+                    .background(.quaternary.opacity(hovering || capture.recording ? 0.9 : 0.6), in: fieldShape)
+                    .overlay(fieldShape.strokeBorder(.tint.opacity(capture.recording ? 1 : 0), lineWidth: 2))
+                    .contentShape(fieldShape)
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering = $0 }
                 .help("Click, then press a new combination")
-                if taken {
+                if hotkeyUnavailable {
                     Text("Another app already uses this one. Pick a different combination.")
                         .font(.callout)
                         .foregroundStyle(.red)
@@ -247,8 +247,8 @@ private struct HotkeyPage: View {
                     Text("Click to change it, or pick a double-tap:").font(.callout).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
-                    ForEach(Self.taps, id: \.1) { label, hotkey in
-                        Button(label) { set(hotkey) }
+                    ForEach(Self.doubleTapPresets, id: \.1) { label, hotkey in
+                        Button(label) { selectHotkey(hotkey) }
                             .buttonStyle(.bordered)
                             .tint(state.config.hotkey == hotkey ? .accentColor : nil)
                     }
@@ -256,14 +256,14 @@ private struct HotkeyPage: View {
                 .controlSize(.small)
             }
             .animation(.easeOut(duration: 0.15), value: capture.recording)
-            .animation(.easeOut(duration: 0.15), value: taken)
+            .animation(.easeOut(duration: 0.15), value: hotkeyUnavailable)
         } action: {
-            PrimaryButton(title: "Continue", disabled: taken || capture.recording, action: next)
+            PrimaryButton(title: "Continue", disabled: hotkeyUnavailable || capture.recording, action: next)
         }
         // The hotkey stays unregistered while a new one is recorded, so pressing
         // the current combination records it instead of starting a dictation.
-        .changed(capture.recording) { recording in
-            if !recording { taken = !state.registerHotkey() }
+        .onValueChange(capture.recording) { recording in
+            if !recording { hotkeyUnavailable = !state.registerHotkey() }
         }
         .onDisappear(perform: capture.stop)
     }
@@ -271,14 +271,14 @@ private struct HotkeyPage: View {
     private func record() {
         if capture.recording { return capture.stop() }
         state.suspendHotkey()
-        capture.start { set($0) }
+        capture.start { selectHotkey($0) }
     }
 
-    private func set(_ hotkey: String) {
+    private func selectHotkey(_ hotkey: String) {
         var config = state.config
         config.hotkey = hotkey
         state.store.stage(config)
-        if capture.recording { capture.stop() } else { taken = !state.registerHotkey() }
+        if capture.recording { capture.stop() } else { hotkeyUnavailable = !state.registerHotkey() }
     }
 }
 
@@ -310,7 +310,7 @@ private struct PermissionsPage: View {
                               disabled: !microphone, action: next)
             }
             // Double-tap hotkeys listen through an event tap that only opens once trusted.
-            .changed(accessibility) { _ in state.registerHotkey() }
+            .onValueChange(accessibility) { _ in state.registerHotkey() }
         }
     }
 
@@ -345,26 +345,26 @@ private struct PermissionsPage: View {
                 }
             }
             .padding(12)
-            .background(.quaternary.opacity(0.6), in: field)
+            .background(.quaternary.opacity(0.6), in: fieldShape)
             .animation(.spring(response: 0.35, dampingFraction: 0.7), value: granted)
         }
     }
 }
 
-// MARK: - Trial
+// MARK: - Test dictation
 
-private struct TrialPage: View {
+private struct TestDictationPage: View {
     @ObservedObject var state: AppState
     let next: () -> Void
     @State private var text = ""
-    @State private var worked = false
+    @State private var dictationSucceeded = false
     @FocusState private var focused: Bool
 
     var body: some View {
         let hotkey = Hotkeys.display(state.config.hotkey)
         Page(title: "Try it",
              subtitle: "Press \(hotkey), say a sentence, then press \(hotkey) again.") {
-            Symbol(name: worked ? "checkmark" : "waveform")
+            Symbol(name: dictationSucceeded ? "checkmark" : "waveform")
                 .replacesSymbol()
         } content: {
             VStack(spacing: 12) {
@@ -372,23 +372,23 @@ private struct TrialPage: View {
                     .font(.title3)
                     .scrollContentBackground(.hidden)
                     .focused($focused)
-                    .noWritingTools()
+                    .writingToolsDisabled()
                     .padding(10)
                     .frame(height: 132)
-                    .background(.quaternary.opacity(0.6), in: field)
+                    .background(.quaternary.opacity(0.6), in: fieldShape)
                 Text(status)
                     .font(.callout)
-                    .foregroundStyle(worked ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(dictationSucceeded ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
                     .multilineTextAlignment(.center)
                     .contentTransition(.opacity)
             }
             .animation(.easeOut(duration: 0.2), value: status)
         } action: {
-            PrimaryButton(title: worked ? "Start using Transcriptor" : "Skip", prominent: worked, action: next)
+            PrimaryButton(title: dictationSucceeded ? "Start using Transcriptor" : "Skip", prominent: dictationSucceeded, action: next)
         }
         .onAppear { focused = true }
-        .changed(state.store.lastTranscript) { transcript in
-            worked = true
+        .onValueChange(state.store.lastTranscript) { transcript in
+            dictationSucceeded = true
             // Without Accessibility nothing is typed; show the words anyway.
             Task {
                 try? await Task.sleep(for: .milliseconds(400))
@@ -401,7 +401,7 @@ private struct TrialPage: View {
         switch state.state {
         case .recording: "Listening…"
         case .finishing: "Finishing…"
-        case .idle: worked ? "It works. Transcriptor now lives in your menu bar." : "Waiting for \(Hotkeys.display(state.config.hotkey))"
+        case .idle: dictationSucceeded ? "It works. Transcriptor now lives in your menu bar." : "Waiting for \(Hotkeys.display(state.config.hotkey))"
         }
     }
 }

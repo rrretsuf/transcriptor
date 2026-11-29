@@ -13,7 +13,7 @@ import ScreenCaptureKit
 final class SystemAudio: NSObject, SCStreamOutput, @unchecked Sendable {
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var device = AudioObjectID(kAudioObjectUnknown)
-    private var proc: AudioDeviceIOProcID?
+    private var ioProcID: AudioDeviceIOProcID?
     // Only touched on the tap's IO thread.
     private var converter: AVAudioConverter?
     private var output: AVAudioPCMBuffer?
@@ -24,7 +24,7 @@ final class SystemAudio: NSObject, SCStreamOutput, @unchecked Sendable {
     private static let maxPending = 8000 // 0.5 s: older audio is stale by the time the mic catches up
     // Guarded by lock, macOS 13 to 14.1 only. Starting is async, so a stop that
     // comes first clears `capturing` and the late stream stops itself.
-    private var screen: SCStream?
+    private var screenStream: SCStream?
     private var capturing = false
 
     func start() {
@@ -47,10 +47,10 @@ final class SystemAudio: NSObject, SCStreamOutput, @unchecked Sendable {
               var stream = tapFormat(),
               let format = AVAudioFormat(streamDescription: &stream) else { return stop() }
         converter = AVAudioConverter(from: format, to: targetFormat)
-        let status = AudioDeviceCreateIOProcIDWithBlock(&proc, device, nil) { [weak self] _, input, _, _, _ in
+        let status = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, device, nil) { [weak self] _, input, _, _, _ in
             self?.receive(input, format: format)
         }
-        guard status == noErr, AudioDeviceStart(device, proc) == noErr else { return stop() }
+        guard status == noErr, AudioDeviceStart(device, ioProcID) == noErr else { return stop() }
     }
 
     private func startScreenCapture() {
@@ -69,11 +69,11 @@ final class SystemAudio: NSObject, SCStreamOutput, @unchecked Sendable {
                                   configuration: config, delegate: nil)
             guard (try? stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global())) != nil,
                   (try? await stream.startCapture()) != nil else { return }
-            let keep = lock.withLock {
-                if capturing { screen = stream }
+            let shouldKeep = lock.withLock {
+                if capturing { screenStream = stream }
                 return capturing
             }
-            if !keep { try? await stream.stopCapture() }
+            if !shouldKeep { try? await stream.stopCapture() }
         }
     }
 
@@ -87,18 +87,18 @@ final class SystemAudio: NSObject, SCStreamOutput, @unchecked Sendable {
     }
 
     func stop() {
-        let screen = lock.withLock {
-            defer { screen = nil; capturing = false }
-            return screen
+        let screenStream = lock.withLock {
+            defer { self.screenStream = nil; capturing = false }
+            return self.screenStream
         }
-        if let screen {
-            Task { try? await screen.stopCapture() }
+        if let screenStream {
+            Task { try? await screenStream.stopCapture() }
         }
-        if let proc {
-            AudioDeviceStop(device, proc)
-            AudioDeviceDestroyIOProcID(device, proc)
+        if let ioProcID {
+            AudioDeviceStop(device, ioProcID)
+            AudioDeviceDestroyIOProcID(device, ioProcID)
         }
-        proc = nil
+        ioProcID = nil
         if device != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(device) }
         if #available(macOS 14.2, *), tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
         device = AudioObjectID(kAudioObjectUnknown)
@@ -110,7 +110,7 @@ final class SystemAudio: NSObject, SCStreamOutput, @unchecked Sendable {
     func mix(into samples: UnsafeMutableBufferPointer<Float>) {
         lock.withLock {
             let count = min(samples.count, pending.count)
-            for i in 0..<count { samples[i] += pending[i] }
+            for index in 0..<count { samples[index] += pending[index] }
             pending.removeFirst(count)
         }
     }

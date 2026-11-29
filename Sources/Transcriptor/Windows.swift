@@ -22,7 +22,7 @@ private func binding<V>(_ state: AppState, _ keyPath: WritableKeyPath<Config, V>
 extension View {
     /// Liquid Glass on macOS 26, the bordered styles before it.
     @ViewBuilder
-    func glassButton(prominent: Bool = false) -> some View {
+    func glassButtonStyle(prominent: Bool = false) -> some View {
         if #available(macOS 26, *) {
             if prominent { buttonStyle(.glassProminent) } else { buttonStyle(.glass) }
         } else if prominent {
@@ -70,7 +70,7 @@ struct SettingsView: View {
                 }
             }
             Section {
-                KeyField(label: "Soniox", account: Keychain.Account.soniox) { state.forgetKey() }
+                KeyField(label: "Soniox", account: Keychain.Account.soniox) { state.clearCachedAPIKey() }
             } header: {
                 Text("API Key")
             } footer: {
@@ -144,11 +144,11 @@ private struct HotkeyRecorder: View {
                 .buttonStyle(.bordered)
                 .foregroundStyle(capture.recording ? .secondary : .primary)
                 Menu {
-                    Button("Double-tap ⌘") { set("tap:Command:2") }
-                    Button("Double-tap ⌥") { set("tap:Option:2") }
-                    Button("Double-tap fn") { set("tap:Fn:2") }
+                    Button("Double-tap ⌘") { selectHotkey("tap:Command:2") }
+                    Button("Double-tap ⌥") { selectHotkey("tap:Option:2") }
+                    Button("Double-tap fn") { selectHotkey("tap:Fn:2") }
                     Divider()
-                    Button("Reset to ⌥ Space") { set(Config.defaults.hotkey) }
+                    Button("Reset to ⌥ Space") { selectHotkey(Config.defaults.hotkey) }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -159,7 +159,7 @@ private struct HotkeyRecorder: View {
         .onDisappear(perform: capture.stop)
     }
 
-    private func set(_ value: String) {
+    private func selectHotkey(_ value: String) {
         capture.stop()
         hotkey = value
     }
@@ -247,13 +247,13 @@ private struct UsageGrid: View {
         let words = history.reduce(0) { $0 + ($1.words ?? 0) }
         let seconds = history.reduce(0.0) { $0 + ($1.durationMs ?? 0) } / 1000
         let today = history.filter { Calendar.current.isDateInToday(Date(timeIntervalSince1970: $0.at / 1000)) }.count
-        let wpm = seconds > 0 ? Double(words) / seconds * 60 : 0
+        let wordsPerMinute = seconds > 0 ? Double(words) / seconds * 60 : 0
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
             StatTile(value: history.count.formatted(), label: "Transcriptions")
             StatTile(value: words.formatted(), label: "Words")
             StatTile(value: Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes], width: .narrow)),
                      label: "Spoken")
-            StatTile(value: wpm.formatted(.number.precision(.fractionLength(0))), label: "Words / min")
+            StatTile(value: wordsPerMinute.formatted(.number.precision(.fractionLength(0))), label: "Words / min")
             StatTile(value: today.formatted(), label: "Today")
             // Soniox real-time list price: $0.12 per streamed hour (soniox.com/pricing).
             StatTile(value: (seconds / 3600 * 0.12).formatted(.currency(code: "USD").precision(.fractionLength(2))),
@@ -290,7 +290,7 @@ struct HistoryView: View {
     @ObservedObject var state: AppState
     @State private var query = ""
     @State private var meetingsOnly = false
-    @State private var opened: HistoryEntry?
+    @State private var selectedEntry: HistoryEntry?
 
     var body: some View {
         let filtered = filtered // evaluated once per render, not once per branch
@@ -310,7 +310,7 @@ struct HistoryView: View {
                                description: "Check the spelling or try a new search.")
                 } else {
                     List(filtered, id: \.id) { entry in
-                        HistoryRow(entry: entry, onOpen: { opened = entry }, onDelete: { delete(entry) })
+                        HistoryRow(entry: entry, onOpen: { selectedEntry = entry }, onDelete: { delete(entry) })
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
                     }
@@ -318,7 +318,7 @@ struct HistoryView: View {
                 }
             }
             .navigationTitle("Transcriptions")
-            .sheet(item: $opened) { TranscriptSheet(entry: $0) }
+            .sheet(item: $selectedEntry) { TranscriptSheet(entry: $0) }
             .searchable(text: $query, prompt: "Search")
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -349,7 +349,7 @@ struct HistoryView: View {
     }
 }
 
-private struct TitleLabel: LabelStyle {
+private struct TitleLabelStyle: LabelStyle {
     let tint: Color
 
     func makeBody(configuration: Configuration) -> some View {
@@ -362,9 +362,9 @@ private struct TitleLabel: LabelStyle {
 
 extension HistoryEntry: Identifiable {
     /// "Oct 13 · 14:05 – 15:12 · 1,083 words · 4m 43s"
-    var facts: String {
+    var metadataLine: String {
         let end = Date(timeIntervalSince1970: at / 1000)
-        var parts = [startedAt.map { meetingSpan(Date(timeIntervalSince1970: $0 / 1000), end) }
+        var parts = [startedAt.map { meetingTimeRange(Date(timeIntervalSince1970: $0 / 1000), end) }
             ?? end.formatted(.dateTime.month().day().hour().minute())]
         if let app { parts.append(app) }
         if let words { parts.append("\(words) words") }
@@ -388,13 +388,13 @@ private struct HistoryRow: View {
                 if let title = entry.title {
                     Label(title, systemImage: entry.isMeeting ? "record.circle" : "doc")
                         .font(.headline)
-                        .labelStyle(TitleLabel(tint: entry.isMeeting ? .red : .secondary))
+                        .labelStyle(TitleLabelStyle(tint: entry.isMeeting ? .red : .secondary))
                 }
                 Text(entry.text)
                     .lineLimit(entry.title != nil ? 3 : 4)
                     .foregroundStyle(entry.title != nil ? .secondary : .primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(entry.facts)
+                Text(entry.metadataLine)
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -456,13 +456,13 @@ private struct CopyIconButton: View {
             .background(Color.accentColor.opacity(copied ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressScale())
+        .buttonStyle(PressedScaleButtonStyle())
         .help("Copy")
         .animation(.spring(duration: 0.3, bounce: 0), value: copied)
     }
 }
 
-private struct PressScale: ButtonStyle {
+private struct PressedScaleButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
@@ -482,7 +482,7 @@ private struct TranscriptSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.title ?? entry.app.map { "Dictation in \($0)" } ?? "Dictation")
                         .font(.title3.weight(.semibold))
-                    Text(entry.facts).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    Text(entry.metadataLine).font(.callout).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { dismiss() } label: {
@@ -495,7 +495,7 @@ private struct TranscriptSheet: View {
                 .help("Close")
             }
             ScrollView {
-                Text(formatted)
+                Text(formattedTranscript)
                     .textSelection(.enabled)
                     .lineSpacing(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -510,7 +510,7 @@ private struct TranscriptSheet: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(saved ? "Saved" : "Save as…", action: save)
-                    .glassButton()
+                    .glassButtonStyle()
                     .keyboardShortcut("s")
                 CopyButton(text: entry.text)
             }
@@ -523,7 +523,7 @@ private struct TranscriptSheet: View {
     private static let speakerColors: [Color] = [.accentColor, .green, .orange, .purple, .secondary]
 
     /// In a meeting, "Speaker 1: Hello" paragraphs get the speaker as a coloured label, once per turn.
-    private var formatted: AttributedString {
+    private var formattedTranscript: AttributedString {
         var result = AttributedString()
         var speakers: [String] = []
         var last: String?
@@ -531,7 +531,7 @@ private struct TranscriptSheet: View {
         for (index, paragraph) in paragraphs.enumerated() where !paragraph.isEmpty {
             let turn = entry.isMeeting ? paragraph.range(of: #"^[^\n:]{1,32}:\s+"#, options: .regularExpression) : nil
             let speaker = turn.map { paragraph[$0].trimmingCharacters(in: .whitespaces).dropLast() }.map(String.init)
-            let said = turn.map { String(paragraph[$0.upperBound...]) } ?? paragraph
+            let spokenText = turn.map { String(paragraph[$0.upperBound...]) } ?? paragraph
             if index > 0 { result += AttributedString(speaker != nil && speaker != last ? "\n\n\n" : "\n\n") }
             if let speaker, speaker != last {
                 if !speakers.contains(speaker) { speakers.append(speaker) }
@@ -540,7 +540,7 @@ private struct TranscriptSheet: View {
                 label.foregroundColor = Self.speakerColors[speakers.firstIndex(of: speaker)! % Self.speakerColors.count]
                 result += label
             }
-            var body = AttributedString(said)
+            var body = AttributedString(spokenText)
             body.font = .body
             result += body
             last = speaker
@@ -554,7 +554,7 @@ private struct TranscriptSheet: View {
         panel.nameFieldStringValue = (entry.title ?? "Transcription \(Date(timeIntervalSince1970: entry.at / 1000).formatted(date: .abbreviated, time: .shortened))")
             .replacingOccurrences(of: "[/:\\n]", with: "-", options: .regularExpression) + ".txt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let header = [entry.title, entry.facts].compactMap { $0 }.joined(separator: "\n")
+        let header = [entry.title, entry.metadataLine].compactMap { $0 }.joined(separator: "\n")
         do {
             try "\(header)\n\n\(entry.text.trimmingCharacters(in: .whitespacesAndNewlines))\n".write(to: url, atomically: true, encoding: .utf8)
             saved = true

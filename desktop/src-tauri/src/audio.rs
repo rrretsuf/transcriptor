@@ -48,7 +48,7 @@ enum Command {
     Rebuild(Source),
 }
 
-struct Shared {
+struct CaptureState {
     chunker: Chunker,
     chunks: Option<UnboundedSender<Chunk>>,
     system: VecDeque<f32>,
@@ -59,58 +59,58 @@ struct Shared {
 /// reverb, not as every word twice.
 pub fn start(system_audio: bool) -> Result<(Capture, UnboundedReceiver<Chunk>), String> {
     let (chunks_tx, chunks_rx) = unbounded_channel();
-    let shared = Arc::new(Mutex::new(Shared { chunker: Chunker::new(), chunks: Some(chunks_tx), system: VecDeque::new() }));
-    let (commands, inbox) = channel::<Command>();
+    let shared = Arc::new(Mutex::new(CaptureState { chunker: Chunker::new(), chunks: Some(chunks_tx), system: VecDeque::new() }));
+    let (commands, command_receiver) = channel::<Command>();
     let (ready_tx, ready_rx) = channel::<Result<(), String>>();
 
     let worker_commands = commands.clone();
     std::thread::spawn(move || {
         let host = cpal::default_host();
-        let mut microphone = match build(&host, Source::Microphone, &shared, &worker_commands) {
+        let mut microphone = match open_stream(&host, Source::Microphone, &shared, &worker_commands) {
             Ok(stream) => Some(stream),
             Err(error) => {
                 let _ = ready_tx.send(Err(error));
                 return;
             }
         };
-        let mut system = system_audio.then(|| build(&host, Source::System, &shared, &worker_commands).ok()).flatten();
+        let mut system = system_audio.then(|| open_stream(&host, Source::System, &shared, &worker_commands).ok()).flatten();
         let _ = ready_tx.send(Ok(()));
 
         // Headphones in or out mid-recording invalidate the stream. Rebuild it on
         // the new default device once the route settles and keep the same session.
-        while let Ok(Command::Rebuild(first)) = inbox.recv() {
+        while let Ok(Command::Rebuild(first)) = command_receiver.recv() {
             std::thread::sleep(Duration::from_millis(300));
             // Every error about the stream that is gone has queued up by now.
-            let mut lost = vec![first];
+            let mut failed_sources = vec![first];
             let mut stopped = false;
-            for command in inbox.try_iter() {
+            for command in command_receiver.try_iter() {
                 match command {
                     Command::Stop => stopped = true,
-                    Command::Rebuild(source) => lost.push(source),
+                    Command::Rebuild(source) => failed_sources.push(source),
                 }
             }
             if stopped {
                 break;
             }
             let host = cpal::default_host();
-            if lost.contains(&Source::Microphone) {
+            if failed_sources.contains(&Source::Microphone) {
                 drop(microphone.take()); // the old stream lets go of the device first
-                microphone = build(&host, Source::Microphone, &shared, &worker_commands).ok();
+                microphone = open_stream(&host, Source::Microphone, &shared, &worker_commands).ok();
                 if microphone.is_none() {
                     break;
                 }
             }
-            if lost.contains(&Source::System) {
+            if failed_sources.contains(&Source::System) {
                 drop(system.take());
-                system = build(&host, Source::System, &shared, &worker_commands).ok();
+                system = open_stream(&host, Source::System, &shared, &worker_commands).ok();
             }
         }
         drop(microphone);
         drop(system);
         let mut shared = shared.lock().unwrap();
-        let tail = shared.chunker.flush();
-        if let (Some(tail), Some(chunks)) = (tail, shared.chunks.as_ref()) {
-            let _ = chunks.send(tail);
+        let remainder = shared.chunker.flush();
+        if let (Some(remainder), Some(chunks)) = (remainder, shared.chunks.as_ref()) {
+            let _ = chunks.send(remainder);
         }
         shared.chunks = None;
     });
@@ -122,7 +122,7 @@ pub fn start(system_audio: bool) -> Result<(Capture, UnboundedReceiver<Chunk>), 
     }
 }
 
-fn build(host: &cpal::Host, source: Source, shared: &Arc<Mutex<Shared>>, commands: &Sender<Command>) -> Result<Arc<cpal::Stream>, String> {
+fn open_stream(host: &cpal::Host, source: Source, shared: &Arc<Mutex<CaptureState>>, commands: &Sender<Command>) -> Result<Arc<cpal::Stream>, String> {
     let (device, supported) = match source {
         Source::Microphone => {
             let device = host.default_input_device().ok_or("No microphone is available")?;
@@ -143,8 +143,8 @@ fn build(host: &cpal::Host, source: Source, shared: &Arc<Mutex<Shared>>, command
         match source {
             Source::System => {
                 shared.system.extend(&resampled);
-                let extra = shared.system.len().saturating_sub(MAX_PENDING);
-                shared.system.drain(..extra);
+                let excess = shared.system.len().saturating_sub(MAX_PENDING);
+                shared.system.drain(..excess);
             }
             Source::Microphone => {
                 for sample in resampled.iter_mut() {
@@ -175,23 +175,23 @@ fn build(host: &cpal::Host, source: Source, shared: &Arc<Mutex<Shared>>, command
     // there); what the computer plays is the average of its channels.
     let downmix = source == Source::System;
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => typed::<f32>(&device, config, channels, downmix, on_frames, on_error),
-        SampleFormat::I16 => typed::<i16>(&device, config, channels, downmix, on_frames, on_error),
-        SampleFormat::U16 => typed::<u16>(&device, config, channels, downmix, on_frames, on_error),
-        SampleFormat::I32 => typed::<i32>(&device, config, channels, downmix, on_frames, on_error),
-        SampleFormat::I24 => typed::<cpal::I24>(&device, config, channels, downmix, on_frames, on_error),
-        SampleFormat::U8 => typed::<u8>(&device, config, channels, downmix, on_frames, on_error),
+        SampleFormat::F32 => open_typed_stream::<f32>(&device, config, channels, downmix, on_frames, on_error),
+        SampleFormat::I16 => open_typed_stream::<i16>(&device, config, channels, downmix, on_frames, on_error),
+        SampleFormat::U16 => open_typed_stream::<u16>(&device, config, channels, downmix, on_frames, on_error),
+        SampleFormat::I32 => open_typed_stream::<i32>(&device, config, channels, downmix, on_frames, on_error),
+        SampleFormat::I24 => open_typed_stream::<cpal::I24>(&device, config, channels, downmix, on_frames, on_error),
+        SampleFormat::U8 => open_typed_stream::<u8>(&device, config, channels, downmix, on_frames, on_error),
         other => Err(format!("Unsupported sample format {other}")),
     }?;
     // Audio flows as soon as the stream is uncorked, but PulseAudio's `play`
     // can wait up to two seconds for the server to confirm. Nothing here waits for it.
     let stream = Arc::new(stream);
-    let starting = stream.clone();
-    std::thread::spawn(move || drop(starting.play()));
+    let stream_to_start = stream.clone();
+    std::thread::spawn(move || drop(stream_to_start.play()));
     Ok(stream)
 }
 
-fn typed<T>(
+fn open_typed_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     channels: usize,
@@ -248,13 +248,13 @@ fn system_device(_: &cpal::Host) -> Option<(cpal::Device, cpal::SupportedStreamC
 }
 
 /// Listens to what the computer plays, without a microphone, and returns the
-/// loudest 40 ms it heard. For the self-test on machines that have no microphone.
+/// highest RMS of any 40 ms chunk it received. For the self-test on machines that have no microphone.
 pub fn probe_system_audio(listen: Duration) -> Result<f32, String> {
-    let (chunks, mut heard) = unbounded_channel();
-    let shared = Arc::new(Mutex::new(Shared { chunker: Chunker::new(), chunks: Some(chunks), system: VecDeque::new() }));
-    let (commands, _inbox) = channel();
-    let stream = build(&cpal::default_host(), Source::System, &shared, &commands)?;
-    let mut loudest = 0.0_f32;
+    let (chunks, mut received) = unbounded_channel();
+    let shared = Arc::new(Mutex::new(CaptureState { chunker: Chunker::new(), chunks: Some(chunks), system: VecDeque::new() }));
+    let (commands, _command_receiver) = channel();
+    let stream = open_stream(&cpal::default_host(), Source::System, &shared, &commands)?;
+    let mut peak_rms = 0.0_f32;
     let until = std::time::Instant::now() + listen;
     while std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
@@ -264,12 +264,12 @@ pub fn probe_system_audio(listen: Duration) -> Result<f32, String> {
         let samples: Vec<f32> = shared.system.drain(..).collect();
         let chunks = shared.chunks.as_ref().unwrap();
         shared.chunker.feed(&samples, |chunk| drop(chunks.send(chunk)));
-        while let Ok(chunk) = heard.try_recv() {
-            loudest = loudest.max(chunk.rms);
+        while let Ok(chunk) = received.try_recv() {
+            peak_rms = peak_rms.max(chunk.rms);
         }
     }
     drop(stream);
-    Ok(loudest)
+    Ok(peak_rms)
 }
 
 /// Whether a meeting can record what the computer plays, for the UI to say so.

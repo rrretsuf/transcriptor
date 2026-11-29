@@ -9,13 +9,13 @@ enum MCP {
     static func serve() {
         while let line = readLine() {
             guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                  let reply = respond(to: message, history: load),
+                  let reply = respond(to: message, history: loadHistory),
                   let data = try? JSONSerialization.data(withJSONObject: reply) else { continue }
             FileHandle.standardOutput.write(data + Data("\n".utf8))
         }
     }
 
-    private static func load() throws -> [HistoryEntry] {
+    private static func loadHistory() throws -> [HistoryEntry] {
         let store = Store()
         guard !store.load().contains("history") else { throw Failure("history.json exists but could not be read.") }
         return store.history
@@ -41,7 +41,7 @@ enum MCP {
         case "tools/call":
             let arguments = params["arguments"] as? [String: Any] ?? [:]
             do {
-                let text = try call(params["name"] as? String, arguments, history())
+                let text = try callTool(params["name"] as? String, arguments, history())
                 reply["result"] = ["content": [["type": "text", "text": text]]]
             } catch {
                 reply["result"] = ["content": [["type": "text", "text": error.localizedDescription]],
@@ -53,47 +53,47 @@ enum MCP {
         return reply
     }
 
-    private static func call(_ name: String?, _ arguments: [String: Any], _ history: [HistoryEntry]) throws -> String {
+    private static func callTool(_ name: String?, _ arguments: [String: Any], _ history: [HistoryEntry]) throws -> String {
         switch name {
-        case "list_transcripts": try list(history, arguments)
-        case "read_transcript": try read(history, arguments)
+        case "list_transcripts": try listTranscripts(history, arguments)
+        case "read_transcript": try readTranscript(history, arguments)
         default: throw Failure("Unknown tool \(name ?? "").")
         }
     }
 
     /* ---------------------------------- tools ----------------------------------- */
 
-    private static func list(_ history: [HistoryEntry], _ arguments: [String: Any]) throws -> String {
+    private static func listTranscripts(_ history: [HistoryEntry], _ arguments: [String: Any]) throws -> String {
         let found = try find(history, arguments)
         let words = queryWords(arguments)
-        let limit = min(max(int(arguments["limit"]) ?? 20, 1), 100)
-        let offset = max(int(arguments["offset"]) ?? 0, 0)
+        let limit = min(max(integerArgument(arguments["limit"]) ?? 20, 1), 100)
+        let offset = max(integerArgument(arguments["offset"]) ?? 0, 0)
         let page = found.dropFirst(offset).prefix(limit)
         guard !page.isEmpty else {
             return found.isEmpty ? "No transcriptions match." : "No more results: \(found.count) match in total."
         }
-        var out = "\(found.count) match, newest first; showing \(offset + 1)–\(offset + page.count). "
+        var output = "\(found.count) match, newest first; showing \(offset + 1)–\(offset + page.count). "
             + "Times are local (\(TimeZone.current.identifier)).\n"
         for entry in page {
-            out += "\n• \(entry.kind.rawValue)" + (entry.title.map { " · \($0)" } ?? "") + "\n"
-            out += "  " + (["id: \(entry.id)"] + facts(entry)).joined(separator: " · ") + "\n"
-            out += "  \"\(excerpt(entry.text, around: words))\"\n"
+            output += "\n• \(entry.kind.rawValue)" + (entry.title.map { " · \($0)" } ?? "") + "\n"
+            output += "  " + (["id: \(entry.id)"] + metadataFields(entry)).joined(separator: " · ") + "\n"
+            output += "  \"\(excerpt(entry.text, around: words))\"\n"
         }
-        if offset + page.count < found.count { out += "\nMore: call again with offset \(offset + page.count)." }
-        return out
+        if offset + page.count < found.count { output += "\nMore: call again with offset \(offset + page.count)." }
+        return output
     }
 
     /// Every entry that passes the filters, newest first.
     static func find(_ history: [HistoryEntry], _ arguments: [String: Any]) throws -> [HistoryEntry] {
         var kind: HistoryEntry.Kind?
-        if let raw = text(arguments["kind"]), raw != "all" {
+        if let raw = stringArgument(arguments["kind"]), raw != "all" {
             guard let parsed = HistoryEntry.Kind(rawValue: raw) else {
                 throw Failure("kind is meeting, dictation or file, not \(raw).")
             }
             kind = parsed
         }
-        let from = try text(arguments["from"]).map { try moment($0) }
-        let to = try text(arguments["to"]).map { try moment($0, endOfDay: true) }
+        let from = try stringArgument(arguments["from"]).map { try parseDate($0) }
+        let to = try stringArgument(arguments["to"]).map { try parseDate($0, endOfDay: true) }
         let words = queryWords(arguments)
         return history
             .filter { entry in
@@ -109,25 +109,25 @@ enum MCP {
         (arguments["query"] as? String ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
-    private static func read(_ history: [HistoryEntry], _ arguments: [String: Any]) throws -> String {
-        guard let id = text(arguments["id"]) else { throw Failure("Give the id of a transcription from list_transcripts.") }
+    private static func readTranscript(_ history: [HistoryEntry], _ arguments: [String: Any]) throws -> String {
+        guard let id = stringArgument(arguments["id"]) else { throw Failure("Give the id of a transcription from list_transcripts.") }
         guard let entry = history.first(where: { $0.id == id }) else { throw Failure("No transcription has the id \(id).") }
         let parts = parts(entry.text)
-        let part = int(arguments["part"]) ?? 1
+        let part = integerArgument(arguments["part"]) ?? 1
         guard (1...parts.count).contains(part) else { throw Failure("This transcription has \(parts.count) part(s).") }
 
         var header = ["# \(entry.title ?? "Dictation")", "id: \(entry.id)", "kind: \(entry.kind.rawValue)",
-                      "when: \(when(entry)) (\(TimeZone.current.identifier))"]
-        if let ms = entry.durationMs { header.append("duration: \(span(ms))") }
+                      "when: \(formattedTime(entry)) (\(TimeZone.current.identifier))"]
+        if let durationMs = entry.durationMs { header.append("duration: \(formattedDuration(durationMs))") }
         if let words = entry.words { header.append("words: \(words)") }
-        let voices = speakers(entry.text)
-        if voices > 0 { header.append("speakers: \(voices), labelled \"Speaker N:\"") }
+        let speakers = speakerCount(entry.text)
+        if speakers > 0 { header.append("speakers: \(speakers), labelled \"Speaker N:\"") }
         if let app = entry.app { header.append("dictated into: \(app)") }
         if parts.count > 1 { header.append("part: \(part) of \(parts.count)") }
 
-        var out = header.joined(separator: "\n") + "\n\n" + parts[part - 1].trimmingCharacters(in: .newlines)
-        if part < parts.count { out += "\n\n[Part \(part) of \(parts.count). Read part \(part + 1) for the rest.]" }
-        return out
+        var output = header.joined(separator: "\n") + "\n\n" + parts[part - 1].trimmingCharacters(in: .newlines)
+        if part < parts.count { output += "\n\n[Part \(part) of \(parts.count). Read part \(part + 1) for the rest.]" }
+        return output
     }
 
     /* --------------------------------- helpers ---------------------------------- */
@@ -148,46 +148,46 @@ enum MCP {
         return parts + [rest]
     }
 
-    static func speakers(_ text: String) -> Int {
+    static func speakerCount(_ text: String) -> Int {
         Set(text.matches(of: /^Speaker (\d+):/.anchorsMatchLineEndings()).map(\.output.1)).count
     }
 
-    private static func facts(_ entry: HistoryEntry) -> [String] {
-        var facts = [when(entry)]
-        if let ms = entry.durationMs { facts.append(span(ms)) }
-        if let words = entry.words { facts.append("\(words) words") }
-        let voices = speakers(entry.text)
-        if voices > 0 { facts.append(voices == 1 ? "1 speaker" : "\(voices) speakers") }
-        if let app = entry.app { facts.append("into \(app)") }
-        return facts
+    private static func metadataFields(_ entry: HistoryEntry) -> [String] {
+        var fields = [formattedTime(entry)]
+        if let durationMs = entry.durationMs { fields.append(formattedDuration(durationMs)) }
+        if let words = entry.words { fields.append("\(words) words") }
+        let speakers = speakerCount(entry.text)
+        if speakers > 0 { fields.append(speakers == 1 ? "1 speaker" : "\(speakers) speakers") }
+        if let app = entry.app { fields.append("into \(app)") }
+        return fields
     }
 
-    private static func when(_ entry: HistoryEntry) -> String {
-        let start = stamp(entry.start, "EEE yyyy-MM-dd HH:mm")
+    private static func formattedTime(_ entry: HistoryEntry) -> String {
+        let start = formatDate(entry.start, "EEE yyyy-MM-dd HH:mm")
         guard entry.startedAt != nil else { return start }
         let sameDay = Calendar.current.isDate(entry.start, inSameDayAs: entry.end)
-        return start + "–" + stamp(entry.end, sameDay ? "HH:mm" : "EEE yyyy-MM-dd HH:mm")
+        return start + "–" + formatDate(entry.end, sameDay ? "HH:mm" : "EEE yyyy-MM-dd HH:mm")
     }
 
-    private static func span(_ ms: Double) -> String {
-        let s = Int((ms / 1000).rounded())
-        if s < 60 { return "\(s) s" }
-        if s < 3600 { return "\(s / 60) min \(s % 60) s" }
-        return "\(s / 3600) h \(s % 3600 / 60) min"
+    private static func formattedDuration(_ milliseconds: Double) -> String {
+        let seconds = Int((milliseconds / 1000).rounded())
+        if seconds < 60 { return "\(seconds) s" }
+        if seconds < 3600 { return "\(seconds / 60) min \(seconds % 60) s" }
+        return "\(seconds / 3600) h \(seconds % 3600 / 60) min"
     }
 
     private static func excerpt(_ text: String, around words: [String], length: Int = 240) -> String {
-        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard flat.count > length else { return flat }
-        guard let hit = words.lazy.compactMap({ flat.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) }).first
-        else { return flat.prefix(length) + "…" }
-        let start = flat.index(hit.lowerBound, offsetBy: -80, limitedBy: flat.startIndex) ?? flat.startIndex
-        let end = flat.index(start, offsetBy: length, limitedBy: flat.endIndex) ?? flat.endIndex
-        return (start > flat.startIndex ? "…" : "") + flat[start..<end] + (end < flat.endIndex ? "…" : "")
+        let singleLine = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard singleLine.count > length else { return singleLine }
+        guard let match = words.lazy.compactMap({ singleLine.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) }).first
+        else { return singleLine.prefix(length) + "…" }
+        let start = singleLine.index(match.lowerBound, offsetBy: -80, limitedBy: singleLine.startIndex) ?? singleLine.startIndex
+        let end = singleLine.index(start, offsetBy: length, limitedBy: singleLine.endIndex) ?? singleLine.endIndex
+        return (start > singleLine.startIndex ? "…" : "") + singleLine[start..<end] + (end < singleLine.endIndex ? "…" : "")
     }
 
     /// 2026-11-04, 2026-11-04T15:00 or a full ISO 8601 moment; local time unless it says otherwise.
-    static func moment(_ text: String, endOfDay: Bool = false) throws -> Date {
+    static func parseDate(_ text: String, endOfDay: Bool = false) throws -> Date {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         for format in ["yyyy-MM-dd'T'HH:mm:ssXXXXX", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm"] {
@@ -202,19 +202,19 @@ enum MCP {
         return next.addingTimeInterval(-0.001)
     }
 
-    private static func stamp(_ date: Date, _ format: String) -> String {
+    private static func formatDate(_ date: Date, _ format: String) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = format
         return formatter.string(from: date)
     }
 
-    private static func text(_ value: Any?) -> String? {
-        guard let s = (value as? String)?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
-        return s
+    private static func stringArgument(_ value: Any?) -> String? {
+        guard let string = (value as? String)?.trimmingCharacters(in: .whitespaces), !string.isEmpty else { return nil }
+        return string
     }
 
-    private static func int(_ value: Any?) -> Int? { value as? Int ?? (value as? String).flatMap { Int($0) } }
+    private static func integerArgument(_ value: Any?) -> Int? { value as? Int ?? (value as? String).flatMap { Int($0) } }
 
     struct Failure: LocalizedError {
         let errorDescription: String?

@@ -7,16 +7,16 @@ cd "$(dirname "$0")"
 # One binary for Apple Silicon and Intel, running on macOS 13 and later. SwiftPM
 # stamps the binary with the minimum version as its SDK version, and macOS then
 # draws the app in the old design; stamping the real SDK keeps Liquid Glass on 26+.
-MIN="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Resources/Info.plist)"
+MINIMUM_SYSTEM_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Resources/Info.plist)"
 SDK="$(xcrun --sdk macosx --show-sdk-version)"
-FLAGS=(--arch arm64 --arch x86_64 -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN" -Xlinker "$SDK")
-swift build -c release "${FLAGS[@]}"
-BIN="$(swift build -c release "${FLAGS[@]}" --show-bin-path)"
+BUILD_FLAGS=(--arch arm64 --arch x86_64 -Xlinker -platform_version -Xlinker macos -Xlinker "$MINIMUM_SYSTEM_VERSION" -Xlinker "$SDK")
+swift build -c release "${BUILD_FLAGS[@]}"
+BINARY_DIRECTORY="$(swift build -c release "${BUILD_FLAGS[@]}" --show-bin-path)"
 
 APP=.build/Transcriptor.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/Transcriptor" "$APP/Contents/MacOS/"
+cp "$BINARY_DIRECTORY/Transcriptor" "$APP/Contents/MacOS/"
 cp Resources/Info.plist "$APP/Contents/"
 cp Resources/icon.icns "$APP/Contents/Resources/"
 
@@ -28,12 +28,12 @@ security find-identity -v -p codesigning | grep -q "\"$IDENTITY\"" || IDENTITY="
 codesign --force --deep --sign "$IDENTITY" "$APP"
 
 if [ "${1:-}" = dmg ]; then
-    STAGE="$(mktemp -d)"
-    cp -R "$APP" "$STAGE/"
-    ln -s /Applications "$STAGE/Applications"
+    STAGING_DIRECTORY="$(mktemp -d)"
+    cp -R "$APP" "$STAGING_DIRECTORY/"
+    ln -s /Applications "$STAGING_DIRECTORY/Applications"
     rm -f .build/Transcriptor.dmg
-    hdiutil create -quiet -volname Transcriptor -srcfolder "$STAGE" -format UDZO .build/Transcriptor.dmg
-    rm -rf "$STAGE"
+    hdiutil create -quiet -volname Transcriptor -srcfolder "$STAGING_DIRECTORY" -format UDZO .build/Transcriptor.dmg
+    rm -rf "$STAGING_DIRECTORY"
     echo "Built .build/Transcriptor.dmg (signed: $IDENTITY)"
     exit
 fi

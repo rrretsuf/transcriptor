@@ -98,7 +98,7 @@ pub async fn portal_shortcut(hotkey: &str, on_toggle: impl Fn() + Send + 'static
     let (portal, session, mut activated, description) =
         tokio::time::timeout(Duration::from_secs(120), bind).await.map_err(|_| "The desktop did not answer".to_string())??;
     tauri::async_runtime::spawn(async move {
-        let _alive = (portal, session);
+        let _portal_session = (portal, session);
         while let Some(event) = activated.next().await {
             if event.shortcut_id() == "toggle" {
                 on_toggle();
@@ -108,12 +108,12 @@ pub async fn portal_shortcut(hotkey: &str, on_toggle: impl Fn() + Send + 'static
     Ok(description)
 }
 
-struct Typist {
+struct KeystrokeSender {
     portal: RemoteDesktop,
     session: Session<RemoteDesktop>,
 }
 
-static TYPIST: tokio::sync::Mutex<Option<Typist>> = tokio::sync::Mutex::const_new(None);
+static KEYSTROKE_SENDER: tokio::sync::Mutex<Option<KeystrokeSender>> = tokio::sync::Mutex::const_new(None);
 static TOKEN_FILE: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn set_data_dir(dir: &std::path::Path) {
@@ -122,7 +122,7 @@ pub fn set_data_dir(dir: &std::path::Path) {
 
 /// The desktop asks once whether Transcriptor may type; the restore token keeps
 /// that answer for later launches.
-async fn open_typist() -> Option<Typist> {
+async fn open_keystroke_sender() -> Option<KeystrokeSender> {
     let token = TOKEN_FILE.get().and_then(|f| std::fs::read_to_string(f).ok());
     let portal = RemoteDesktop::new().await.ok()?;
     let session = portal.create_session(Default::default()).await.ok()?;
@@ -138,35 +138,35 @@ async fn open_typist() -> Option<Typist> {
     if let (Some(token), Some(file)) = (started.restore_token(), TOKEN_FILE.get()) {
         let _ = std::fs::write(file, token);
     }
-    Some(Typist { portal, session })
+    Some(KeystrokeSender { portal, session })
 }
 
 async fn portal_paste() -> bool {
     const CONTROL_L: i32 = 0xffe3;
     const V: i32 = 0x76;
-    let mut typist = TYPIST.lock().await;
-    if typist.is_none() {
-        *typist = tokio::time::timeout(Duration::from_secs(60), open_typist()).await.ok().flatten();
+    let mut keystroke_sender = KEYSTROKE_SENDER.lock().await;
+    if keystroke_sender.is_none() {
+        *keystroke_sender = tokio::time::timeout(Duration::from_secs(60), open_keystroke_sender()).await.ok().flatten();
         // The permission dialog had the keyboard; give it back to the app before typing.
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    let Some(Typist { portal, session }) = typist.as_ref() else { return false };
-    let strokes = [(CONTROL_L, KeyState::Pressed), (V, KeyState::Pressed), (V, KeyState::Released), (CONTROL_L, KeyState::Released)];
-    for (keysym, state) in strokes {
+    let Some(KeystrokeSender { portal, session }) = keystroke_sender.as_ref() else { return false };
+    let keystrokes = [(CONTROL_L, KeyState::Pressed), (V, KeyState::Pressed), (V, KeyState::Released), (CONTROL_L, KeyState::Released)];
+    for (keysym, state) in keystrokes {
         let sent = tokio::time::timeout(
             Duration::from_secs(2),
             portal.notify_keyboard_keysym(session, keysym, state, Default::default()),
         )
         .await;
         if !matches!(sent, Ok(Ok(()))) {
-            *typist = None;
+            *keystroke_sender = None;
             return false;
         }
     }
     true
 }
 
-async fn tool_paste(program: &str, args: &[&str]) -> bool {
+async fn run_paste_command(program: &str, args: &[&str]) -> bool {
     tokio::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -181,11 +181,11 @@ async fn tool_paste(program: &str, args: &[&str]) -> bool {
 /// (wlroots compositors), then ydotool. False means the text is on the clipboard only.
 pub async fn wayland_paste() -> bool {
     portal_paste().await
-        || tool_paste("wtype", &["-M", "ctrl", "v", "-m", "ctrl"]).await
-        || tool_paste("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).await
+        || run_paste_command("wtype", &["-M", "ctrl", "v", "-m", "ctrl"]).await
+        || run_paste_command("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).await
 }
 
-/// The pill must never take the keyboard from the app being dictated into.
+/// The indicator must never take the keyboard from the app being dictated into.
 /// Realizing it here gives it the GDK window that click-through needs.
 pub fn keep_unfocused(window: &tauri::WebviewWindow) {
     use gtk::prelude::{GtkWindowExt, WidgetExt};

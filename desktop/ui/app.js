@@ -1,7 +1,7 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
-const all = (selector, root = document) => [...root.querySelectorAll(selector)];
+const selectAll = (selector, root = document) => [...root.querySelectorAll(selector)];
 const show = (element, visible) => { element.hidden = !visible; };
 
 let snapshot;
@@ -81,7 +81,7 @@ const renderHotkeys = [];
 
 function renderHotkey() {
   renderHotkeys.forEach((render) => render());
-  all(".hotkey-label").forEach((label) => { label.textContent = snapshot.hotkeyLabel || "your shortcut"; });
+  selectAll(".hotkey-label").forEach((label) => { label.textContent = snapshot.hotkeyLabel || "your shortcut"; });
   const wayland = snapshot.hotkeyProblem === "wayland";
   const note = $("wayland-note");
   if (wayland) {
@@ -102,13 +102,13 @@ function renderHotkey() {
 
 /* -------------------------------- onboarding ------------------------------- */
 
-const steps = ["key", "hotkey", "try", "done"];
+const steps = ["key", "hotkey", "trial", "done"];
 
 function showStep(name) {
-  all(".step").forEach((step) => show(step, step.dataset.step === name));
-  all(".steps i").forEach((dot, index) => dot.classList.toggle("on", index === steps.indexOf(name)));
+  selectAll(".step").forEach((step) => show(step, step.dataset.step === name));
+  selectAll(".steps i").forEach((dot, index) => dot.classList.toggle("active", index === steps.indexOf(name)));
   if (name === "key") $("key-input").focus();
-  if (name === "try") $("try-text").focus();
+  if (name === "trial") $("trial-text").focus();
 }
 
 function setUpOnboarding() {
@@ -128,13 +128,13 @@ function setUpOnboarding() {
     button.disabled = false;
     button.textContent = "Continue";
   });
-  all("[data-next]").forEach((button) => button.addEventListener("click", () => {
+  selectAll("[data-next]").forEach((button) => button.addEventListener("click", () => {
     showStep(steps[steps.indexOf(button.closest(".step").dataset.step) + 1]);
   }));
-  $("try-text").addEventListener("input", () => {
-    const worked = $("try-text").value.trim().length > 0;
-    show($("try-success"), worked);
-    $("try-next").textContent = worked ? "Continue" : "Skip for now";
+  $("trial-text").addEventListener("input", () => {
+    const textEntered = $("trial-text").value.trim().length > 0;
+    show($("trial-success"), textEntered);
+    $("trial-next").textContent = textEntered ? "Continue" : "Skip for now";
   });
   $("onboarding-finish").addEventListener("click", async () => {
     await invoke("finish_onboarding");
@@ -142,22 +142,22 @@ function setUpOnboarding() {
     show($("onboarding"), false);
     show($("shell"), true);
   });
-  all(".tray-name").forEach((name) => {
+  selectAll(".tray-name").forEach((name) => {
     name.textContent = snapshot.platform.os === "windows" ? "notification area, next to the clock" : "system tray";
   });
 }
 
 /* --------------------------------- history --------------------------------- */
 
-const PAGE = 80;
+const PAGE_SIZE = 80;
 let filter = "all";
-let shown = PAGE;
+let visibleCount = PAGE_SIZE;
 const dateTime = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 /** "Oct 13 · 14:05 – 15:12" */
-const span = (start, end) => `${day.format(start)} · ${time.format(start)} – ${time.format(end)}`;
+const timeRange = (start, end) => `${day.format(start)} · ${time.format(start)} – ${time.format(end)}`;
 
 function duration(ms) {
   const seconds = Math.round(ms / 1000);
@@ -174,12 +174,12 @@ function element(tag, className, text) {
 
 const icon = (name) => `<svg><use href="#i-${name}" /></svg>`;
 
-function facts(entry) {
-  const facts = [entry.startedAt ? span(entry.startedAt, entry.at) : dateTime.format(entry.at)];
-  if (entry.app) facts.push(entry.app);
-  if (entry.words != null) facts.push(`${entry.words} words`);
-  if (entry.durationMs != null) facts.push(duration(entry.durationMs));
-  return facts.join(" · ");
+function entryDetails(entry) {
+  const parts = [entry.startedAt ? timeRange(entry.startedAt, entry.at) : dateTime.format(entry.at)];
+  if (entry.app) parts.push(entry.app);
+  if (entry.words != null) parts.push(`${entry.words} words`);
+  if (entry.durationMs != null) parts.push(duration(entry.durationMs));
+  return parts.join(" · ");
 }
 
 /** The copy icon turns into a check for a moment. */
@@ -191,9 +191,9 @@ function copyButton(text) {
   button.addEventListener("click", async (event) => {
     event.stopPropagation();
     await invoke("copy", { text });
-    button.classList.add("done");
+    button.classList.add("copied");
     clearTimeout(timer);
-    timer = setTimeout(() => button.classList.remove("done"), 1400);
+    timer = setTimeout(() => button.classList.remove("copied"), 1400);
   });
   return button;
 }
@@ -207,16 +207,16 @@ function entryRow(entry) {
     name.append(element("span", "", entry.title));
     body.append(name);
   }
-  body.append(element("div", "text", entry.text), element("div", "meta", facts(entry)));
-  const remove = element("button", "delete");
-  remove.title = "Delete";
-  remove.innerHTML = icon("trash");
-  remove.addEventListener("click", async (event) => {
+  body.append(element("div", "text", entry.text), element("div", "meta", entryDetails(entry)));
+  const deleteButton = element("button", "delete");
+  deleteButton.title = "Delete";
+  deleteButton.innerHTML = icon("trash");
+  deleteButton.addEventListener("click", async (event) => {
     event.stopPropagation();
     await invoke("delete_entry", { id: entry.id });
     await loadHistory();
   });
-  row.append(body, copyButton(entry.text), remove);
+  row.append(body, copyButton(entry.text), deleteButton);
   row.addEventListener("click", () => {
     if (!getSelection().toString()) openViewer(entry);
   });
@@ -225,7 +225,7 @@ function entryRow(entry) {
 
 /* --------------------------------- viewer ---------------------------------- */
 
-let viewing;
+let viewedEntry;
 
 /** In a meeting, "Speaker 1: Hello" paragraphs get the speaker as a label, said once per turn. */
 function transcriptNodes(text, meeting) {
@@ -239,7 +239,7 @@ function transcriptNodes(text, meeting) {
       node.textContent = paragraph;
       return node;
     }
-    const [, speaker, said] = turn;
+    const [, speaker, speech] = turn;
     if (!speakers.includes(speaker)) speakers.push(speaker);
     if (speaker !== last) {
       const label = element("b", "", speaker);
@@ -247,7 +247,7 @@ function transcriptNodes(text, meeting) {
       node.append(label);
       node.classList.add("turn");
     }
-    node.append(element("span", "", said));
+    node.append(element("span", "", speech));
     last = speaker;
     return node;
   });
@@ -259,9 +259,9 @@ const fileName = (entry) => {
 };
 
 function openViewer(entry) {
-  viewing = entry;
+  viewedEntry = entry;
   $("viewer-title").textContent = entry.title || (entry.app ? `Dictation in ${entry.app}` : "Dictation");
-  $("viewer-meta").textContent = facts(entry);
+  $("viewer-meta").textContent = entryDetails(entry);
   const text = $("viewer-text");
   text.replaceChildren(...transcriptNodes(entry.text, entry.kind === "meeting"));
   text.scrollTop = 0;
@@ -270,24 +270,24 @@ function openViewer(entry) {
 }
 
 async function saveViewing() {
-  const entry = viewing;
+  const entry = viewedEntry;
   const path = await window.__TAURI__.dialog.save({
     defaultPath: `${fileName(entry)}.txt`,
     filters: [{ name: "Text", extensions: ["txt"] }],
   });
   if (!path) return;
-  const header = [entry.title, facts(entry)].filter(Boolean).join("\n");
+  const header = [entry.title, entryDetails(entry)].filter(Boolean).join("\n");
   try {
     await invoke("save_text", { path, text: `${header}\n\n${entry.text.trim()}\n` });
-    flash($("viewer-save"), "Saved", "Save as…");
+    showTemporaryLabel($("viewer-save"), "Saved", "Save as…");
   } catch (message) {
-    flash($("viewer-save"), "Could not save", "Save as…");
+    showTemporaryLabel($("viewer-save"), "Could not save", "Save as…");
     banner(message);
   }
 }
 
-function flash(button, done, label) {
-  button.textContent = done;
+function showTemporaryLabel(button, temporaryLabel, label) {
+  button.textContent = temporaryLabel;
   clearTimeout(button.timer);
   button.timer = setTimeout(() => { button.textContent = label; }, 1400);
 }
@@ -298,8 +298,8 @@ function setUpViewer() {
   viewer.querySelector("[data-close]").addEventListener("click", () => viewer.close());
   $("viewer-save").addEventListener("click", saveViewing);
   $("viewer-copy").addEventListener("click", async () => {
-    await invoke("copy", { text: viewing.text });
-    flash($("viewer-copy"), "Copied", "Copy");
+    await invoke("copy", { text: viewedEntry.text });
+    showTemporaryLabel($("viewer-copy"), "Copied", "Copy");
   });
   addEventListener("keydown", (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
@@ -314,12 +314,12 @@ function setUpViewer() {
 
 function renderHistory() {
   const query = $("history-search").value.trim().toLowerCase();
-  const kind = history.filter((entry) => filter === "all" || entry.kind === filter);
+  const filtered = history.filter((entry) => filter === "all" || entry.kind === filter);
   const matches = query
-    ? kind.filter((entry) => entry.text.toLowerCase().includes(query) || entry.title?.toLowerCase().includes(query))
-    : kind;
+    ? filtered.filter((entry) => entry.text.toLowerCase().includes(query) || entry.title?.toLowerCase().includes(query))
+    : filtered;
   const list = $("history-list");
-  list.replaceChildren(...matches.slice(0, shown).map(entryRow));
+  list.replaceChildren(...matches.slice(0, visibleCount).map(entryRow));
   show(list, matches.length > 0);
   show($("history-empty"), matches.length === 0);
   if (matches.length) return;
@@ -337,17 +337,17 @@ async function loadHistory() {
 }
 
 function setUpHistory() {
-  $("history-search").addEventListener("input", () => { shown = PAGE; renderHistory(); });
-  all("#history-filter button").forEach((button) => button.addEventListener("click", () => {
+  $("history-search").addEventListener("input", () => { visibleCount = PAGE_SIZE; renderHistory(); });
+  selectAll("#history-filter button").forEach((button) => button.addEventListener("click", () => {
     filter = button.dataset.filter;
-    shown = PAGE;
-    all("#history-filter button").forEach((other) => other.classList.toggle("selected", other === button));
+    visibleCount = PAGE_SIZE;
+    selectAll("#history-filter button").forEach((other) => other.classList.toggle("selected", other === button));
     renderHistory();
   }));
   const list = $("history-list");
   list.addEventListener("scroll", () => {
-    if (list.scrollTop + list.clientHeight < list.scrollHeight - 400 || shown >= history.length) return;
-    shown += PAGE;
+    if (list.scrollTop + list.clientHeight < list.scrollHeight - 400 || visibleCount >= history.length) return;
+    visibleCount += PAGE_SIZE;
     renderHistory();
   });
 }
@@ -355,14 +355,14 @@ function setUpHistory() {
 /* --------------------------------- meeting --------------------------------- */
 
 let meeting;
-const words = (text) => `${text.split(/\s+/).filter(Boolean).length} words`;
+const wordCount = (text) => `${text.split(/\s+/).filter(Boolean).length} words`;
 
-function clock() {
+function renderMeetingClock() {
   if (!meeting) return;
   const ms = meeting.elapsedMs + (meeting.runningSince ? Date.now() - meeting.runningSince : 0);
   const seconds = Math.floor(ms / 1000);
-  const pad = (n) => String(n).padStart(2, "0");
-  $("meeting-clock").textContent = `${Math.floor(seconds / 3600)}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
+  const twoDigits = (n) => String(n).padStart(2, "0");
+  $("meeting-clock").textContent = `${Math.floor(seconds / 3600)}:${twoDigits(Math.floor(seconds / 60) % 60)}:${twoDigits(seconds % 60)}`;
 }
 
 function renderMeeting(next) {
@@ -375,7 +375,7 @@ function renderMeeting(next) {
   show($("nav-meeting-dot"), status === "recording");
   if (document.activeElement !== $("meeting-title")) $("meeting-title").value = meeting.title;
   if (live) {
-    $("meeting-dot").classList.toggle("on", status === "recording");
+    $("meeting-dot").classList.toggle("active", status === "recording");
     $("meeting-state").textContent = { recording: "Recording meeting", paused: "Paused", finishing: "Finishing…" }[status];
     const text = $("meeting-text");
     const atBottom = text.scrollTop + text.clientHeight > text.scrollHeight - 40;
@@ -386,26 +386,26 @@ function renderMeeting(next) {
     $("meeting-pause").disabled = $("meeting-end").disabled = status === "finishing";
     $("meeting-problem").textContent = meeting.problem ?? "";
     show($("meeting-problem"), Boolean(meeting.problem));
-    clock();
+    renderMeetingClock();
   }
   if (status === "done") {
-    $("meeting-span").textContent = span(meeting.startedAt, meeting.endedAt);
-    $("meeting-final").textContent = meeting.transcript || "No speech was captured.";
-    $("meeting-final").classList.toggle("placeholder", !meeting.transcript);
-    $("meeting-words").textContent = words(meeting.transcript);
+    $("meeting-time-range").textContent = timeRange(meeting.startedAt, meeting.endedAt);
+    $("meeting-transcript").textContent = meeting.transcript || "No speech was captured.";
+    $("meeting-transcript").classList.toggle("placeholder", !meeting.transcript);
+    $("meeting-words").textContent = wordCount(meeting.transcript);
   }
 }
 
 function setUpMeeting() {
-  all("[data-meeting]").forEach((button) => button.addEventListener("click", () => {
-    invoke("meeting_do", { action: button.dataset.meeting });
+  selectAll("[data-meeting]").forEach((button) => button.addEventListener("click", () => {
+    invoke("meeting_action", { action: button.dataset.meeting });
   }));
-  $("meeting-title").addEventListener("change", (event) => invoke("meeting_do", { action: "title", title: event.target.value }));
+  $("meeting-title").addEventListener("change", (event) => invoke("meeting_action", { action: "title", title: event.target.value }));
   $("meeting-title").addEventListener("keydown", (event) => { if (event.key === "Enter") event.target.blur(); });
-  $("meeting-what").textContent = snapshot.systemAudio
+  $("meeting-sources").textContent = snapshot.systemAudio
     ? "Your microphone and everything the computer plays, with or without headphones."
     : "Your microphone. This system has no way to record what the computer plays.";
-  setInterval(clock, 500);
+  setInterval(renderMeetingClock, 500);
   listen("meeting", (event) => renderMeeting(event.payload));
 }
 
@@ -422,7 +422,7 @@ function renderFile(file) {
   }
   if (file.status === "done") {
     $("file-text").textContent = file.text;
-    $("file-words").textContent = words(file.text);
+    $("file-words").textContent = wordCount(file.text);
   }
   if (file.status === "failed") $("file-problem").textContent = file.message;
 }
@@ -435,13 +435,13 @@ function setUpFile() {
     });
     if (path) invoke("file_start", { path });
   });
-  all("[data-file]").forEach((button) => button.addEventListener("click", () => invoke("file_reset")));
+  selectAll("[data-file]").forEach((button) => button.addEventListener("click", () => invoke("file_reset")));
   listen("file", (event) => renderFile(event.payload));
   window.__TAURI__.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
-    const idle = !$("file-drop").hidden && !$("shell").hidden;
-    $("file-drop").classList.toggle("over", payload.type === "over" || payload.type === "enter");
+    const dropAreaVisible = !$("file-drop").hidden && !$("shell").hidden;
+    $("file-drop").classList.toggle("drag-over", payload.type === "over" || payload.type === "enter");
     if (payload.type !== "drop" || !payload.paths.length) return;
-    if (!idle) navigate("file");
+    if (!dropAreaVisible) navigate("file");
     invoke("file_start", { path: payload.paths[0] });
   });
 }
@@ -470,28 +470,28 @@ async function saveConfig(change) {
 
 function renderLanguages() {
   const hints = snapshot.config.languageHints;
-  const chips = hints.map((code) => {
-    const chip = element("button", "", languageName(code));
-    chip.title = `Remove ${languageName(code)}`;
-    chip.insertAdjacentHTML("beforeend", icon("x"));
-    chip.addEventListener("click", async () => {
+  const languageButtons = hints.map((code) => {
+    const languageButton = element("button", "", languageName(code));
+    languageButton.title = `Remove ${languageName(code)}`;
+    languageButton.insertAdjacentHTML("beforeend", icon("close"));
+    languageButton.addEventListener("click", async () => {
       await saveConfig({ languageHints: hints.filter((hint) => hint !== code) });
       renderLanguages();
     });
-    return chip;
+    return languageButton;
   });
-  const add = element("select");
-  add.append(new Option("Add…", ""), ...languages.filter((code) => !hints.includes(code)).map((code) => new Option(languageName(code), code)));
-  add.addEventListener("change", async () => {
-    await saveConfig({ languageHints: [...hints, add.value] });
+  const languageSelect = element("select");
+  languageSelect.append(new Option("Add…", ""), ...languages.filter((code) => !hints.includes(code)).map((code) => new Option(languageName(code), code)));
+  languageSelect.addEventListener("change", async () => {
+    await saveConfig({ languageHints: [...hints, languageSelect.value] });
     renderLanguages();
   });
-  $("languages").replaceChildren(...chips, add);
+  $("languages").replaceChildren(...languageButtons, languageSelect);
 }
 
 function renderSettings() {
   const { config } = snapshot;
-  all("[data-config]").forEach((input) => {
+  selectAll("[data-config]").forEach((input) => {
     if (document.activeElement === input) return;
     const value = config[input.dataset.config];
     if (input.type === "checkbox") input.checked = value;
@@ -528,7 +528,7 @@ function renderUsage() {
 
 function setUpSettings() {
   $("translate-to").append(new Option("Off", ""), ...languages.map((code) => new Option(languageName(code), code)));
-  all("[data-config]").forEach((input) => input.addEventListener("change", () => {
+  selectAll("[data-config]").forEach((input) => input.addEventListener("change", () => {
     const value = input.type === "checkbox" ? input.checked : input.type === "number" ? Math.max(0, Number(input.value) || 0) : input.value;
     saveConfig({ [input.dataset.config]: value });
   }));
@@ -538,20 +538,20 @@ function setUpSettings() {
   });
   $("settings-key-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const save = $("settings-key-save");
-    save.disabled = true;
-    save.textContent = "Checking…";
+    const saveButton = $("settings-key-save");
+    saveButton.disabled = true;
+    saveButton.textContent = "Checking…";
     try {
       await invoke("save_key", { key: $("settings-key").value });
       $("settings-key").value = "";
       show($("settings-key-problem"), false);
-      show(save, false);
+      show(saveButton, false);
     } catch (message) {
       $("settings-key-problem").textContent = message;
       show($("settings-key-problem"), true);
     }
-    save.disabled = false;
-    save.textContent = "Save";
+    saveButton.disabled = false;
+    saveButton.textContent = "Save";
     await refresh();
   });
 }
@@ -560,8 +560,8 @@ function setUpSettings() {
 
 function navigate(view) {
   if (!$(`view-${view}`)) return;
-  all(".view").forEach((section) => show(section, section.id === `view-${view}`));
-  all("nav [data-view]").forEach((button) => button.classList.toggle("selected", button.dataset.view === view));
+  selectAll(".view").forEach((section) => show(section, section.id === `view-${view}`));
+  selectAll("nav [data-view]").forEach((button) => button.classList.toggle("selected", button.dataset.view === view));
 }
 
 function banner(message) {
@@ -570,9 +570,9 @@ function banner(message) {
 }
 
 function renderPhase(phase) {
-  $("dictate").classList.toggle("active", phase !== "idle");
-  $("dictate").disabled = phase === "finishing";
-  $("dictate-label").textContent = { idle: "Start Dictation", recording: "Stop Dictation", finishing: "Finishing…" }[phase];
+  $("dictation-toggle").classList.toggle("active", phase !== "idle");
+  $("dictation-toggle").disabled = phase === "finishing";
+  $("dictation-toggle-label").textContent = { idle: "Start Dictation", recording: "Stop Dictation", finishing: "Finishing…" }[phase];
 }
 
 async function refresh() {
@@ -582,7 +582,7 @@ async function refresh() {
   renderPhase(snapshot.phase);
 }
 
-async function start() {
+async function initialize() {
   snapshot = await invoke("snapshot");
   applyAppearance();
   renderHotkeys.push(hotkeyRecorder($("settings-hotkey")), hotkeyRecorder($("onboarding-hotkey")));
@@ -597,12 +597,12 @@ async function start() {
   renderMeeting(await invoke("meeting_get"));
   renderFile(await invoke("file_get"));
 
-  all("nav [data-view]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.view)));
-  $("dictate").addEventListener("click", () => invoke("toggle"));
-  all("[data-url]").forEach((link) => link.addEventListener("click", () => window.__TAURI__.opener.openUrl(link.dataset.url)));
-  all("[data-copy]").forEach((button) => button.addEventListener("click", async () => {
+  selectAll("nav [data-view]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.view)));
+  $("dictation-toggle").addEventListener("click", () => invoke("toggle"));
+  selectAll("[data-url]").forEach((link) => link.addEventListener("click", () => window.__TAURI__.opener.openUrl(link.dataset.url)));
+  selectAll("[data-copy]").forEach((button) => button.addEventListener("click", async () => {
     await invoke("copy", { text: $(button.dataset.copy).textContent });
-    flash(button, "Copied", "Copy");
+    showTemporaryLabel(button, "Copied", "Copy");
   }));
   listen("navigate", (event) => navigate(event.payload));
   listen("history", loadHistory);
@@ -620,4 +620,4 @@ async function start() {
   if (onboarding) showStep(snapshot.hasKey ? "hotkey" : "key");
 }
 
-start();
+initialize();

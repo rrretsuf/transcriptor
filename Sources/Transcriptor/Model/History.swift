@@ -35,16 +35,16 @@ struct HistoryEntry: Codable {
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
-        text = try c.decode(String.self, forKey: .text)
-        at = try c.decode(Double.self, forKey: .at)
-        durationMs = try c.decodeIfPresent(Double.self, forKey: .durationMs)
-        words = try c.decodeIfPresent(Int.self, forKey: .words)
-        title = try c.decodeIfPresent(String.self, forKey: .title)
-        startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        text = try container.decode(String.self, forKey: .text)
+        at = try container.decode(Double.self, forKey: .at)
+        durationMs = try container.decodeIfPresent(Double.self, forKey: .durationMs)
+        words = try container.decodeIfPresent(Int.self, forKey: .words)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        startedAt = try container.decodeIfPresent(Double.self, forKey: .startedAt)
         // Entries saved before `kind` existed: a title meant a meeting.
-        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? (title == nil ? .dictation : .meeting)
-        app = try c.decodeIfPresent(String.self, forKey: .app)
+        kind = try container.decodeIfPresent(Kind.self, forKey: .kind) ?? (title == nil ? .dictation : .meeting)
+        app = try container.decodeIfPresent(String.self, forKey: .app)
     }
 }

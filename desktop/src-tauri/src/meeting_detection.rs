@@ -28,7 +28,7 @@ pub struct AppSnapshot {
     pub process_name: String,
     pub window_titles: Vec<String>,
     pub is_frontmost: bool,
-    pub has_mic: bool,
+    pub has_microphone: bool,
     pub has_output: bool,
 }
 
@@ -154,8 +154,8 @@ impl MeetingMatcher {
     pub fn detect(snapshot: &SystemSnapshot) -> Option<DetectedMeeting> {
         let mut ordered: Vec<&AppSnapshot> = snapshot.apps.iter().collect();
         ordered.sort_by(|a, b| {
-            b.has_mic
-                .cmp(&a.has_mic)
+            b.has_microphone
+                .cmp(&a.has_microphone)
                 .then(b.is_frontmost.cmp(&a.is_frontmost))
                 .then(b.has_output.cmp(&a.has_output))
                 .then(a.process_name.cmp(&b.process_name))
@@ -179,9 +179,9 @@ impl MeetingMatcher {
             .find_map(|(name, app)| browser_label(name).and_then(|browser| Self::webrtc_fallback(browser, app)))
     }
 
-    fn match_native(proc_name: &str, app: &AppSnapshot) -> Option<DetectedMeeting> {
-        let mic = app.has_mic;
-        match proc_name {
+    fn match_native(process_name: &str, app: &AppSnapshot) -> Option<DetectedMeeting> {
+        let microphone_active = app.has_microphone;
+        match process_name {
             "zoom" | "cpthost" => {
                 const LOBBY: &[&str] = &[
                     "zoom",
@@ -200,14 +200,14 @@ impl MeetingMatcher {
                 ];
                 let titles: Vec<String> = app.window_titles.iter().map(|t| strip_leading_badge(t)).collect();
                 let meeting_window = titles.iter().find(|t| {
-                    let l = t.to_lowercase();
-                    l.contains("zoom meeting") || l.contains("zoom webinar")
+                    let lower = t.to_lowercase();
+                    lower.contains("zoom meeting") || lower.contains("zoom webinar")
                 });
                 let topic = titles.iter().find(|t| {
-                    let l = t.to_lowercase();
-                    !LOBBY.contains(&l.as_str()) && !l.starts_with("zoom meeting") && !l.starts_with("zoom webinar")
+                    let lower = t.to_lowercase();
+                    !LOBBY.contains(&lower.as_str()) && !lower.starts_with("zoom meeting") && !lower.starts_with("zoom webinar")
                 });
-                if !(mic || (app.has_output && meeting_window.is_some())) {
+                if !(microphone_active || (app.has_output && meeting_window.is_some())) {
                     return None;
                 }
                 let title = topic.cloned().unwrap_or_else(|| {
@@ -222,7 +222,7 @@ impl MeetingMatcher {
                     source: "Zoom".into(),
                     title,
                     is_generic_title: topic.is_none(),
-                    high_confidence: mic || meeting_window.is_some(),
+                    high_confidence: microphone_active || meeting_window.is_some(),
                 })
             }
 
@@ -246,7 +246,7 @@ impl MeetingMatcher {
                     .map(|t| strip_leading_badge(t))
                     .filter_map(|t| strip_suffix(&t, &[" | Microsoft Teams", " - Microsoft Teams"]))
                     .find(|t| !LOBBY.contains(&t.to_lowercase().as_str()));
-                if !(mic || (app.has_output && specific.is_some())) {
+                if !(microphone_active || (app.has_output && specific.is_some())) {
                     return None;
                 }
                 let title = specific.clone().unwrap_or_else(|| "Microsoft Teams".into());
@@ -255,13 +255,13 @@ impl MeetingMatcher {
                     source: "Microsoft Teams".into(),
                     title,
                     is_generic_title: specific.is_none(),
-                    high_confidence: mic,
+                    high_confidence: microphone_active,
                 })
             }
 
             "slack" => {
                 let huddle_window = app.window_titles.iter().find(|t| t.to_lowercase().contains("huddle"));
-                if !(mic || (app.has_output && huddle_window.is_some())) {
+                if !(microphone_active || (app.has_output && huddle_window.is_some())) {
                     return None;
                 }
                 let cleaned = huddle_window.map(|w| clean_slack_title(w)).filter(|s| !s.is_empty());
@@ -271,12 +271,12 @@ impl MeetingMatcher {
                     source: "Slack Huddle".into(),
                     title,
                     is_generic_title: cleaned.is_none(),
-                    high_confidence: mic || huddle_window.is_some(),
+                    high_confidence: microphone_active || huddle_window.is_some(),
                 })
             }
 
             "discord" | "discordptb" | "discordcanary" | "vesktop" | "armcord" | "legcord" => {
-                if !mic {
+                if !microphone_active {
                     return None;
                 }
                 let specific = app
@@ -296,7 +296,7 @@ impl MeetingMatcher {
             }
 
             "ciscocollabhost" | "webex" | "atmgr" | "ptoneclk" | "ciscowebexstart" => {
-                if !mic {
+                if !microphone_active {
                     return None;
                 }
                 let specific = app
@@ -315,34 +315,34 @@ impl MeetingMatcher {
                 })
             }
 
-            "whatsapp" => Self::generic_native_call(app, mic, "WhatsApp", "WhatsApp Call", &["whatsapp"]),
-            "telegram" | "telegram-desktop" => Self::generic_native_call(app, mic, "Telegram", "Telegram Call", &["telegram"]),
-            "signal" | "signal-desktop" => Self::generic_native_call(app, mic, "Signal", "Signal Call", &["signal"]),
-            "messenger" => Self::generic_native_call(app, mic, "Messenger", "Messenger Call", &["messenger"]),
-            "viber" => Self::generic_native_call(app, mic, "Viber", "Viber Call", &["viber"]),
-            "lark" | "feishu" => Self::generic_native_call(app, mic, "Lark", "Lark Meeting", &["lark", "feishu"]),
-            "element" | "element-desktop" => Self::generic_native_call(app, mic, "Element", "Element Call", &["element"]),
-            "figma" | "figma-linux" => Self::generic_native_call(app, mic, "Figma Audio", "Figma Audio", &["figma"]),
-            "tuple" => Self::generic_native_call(app, mic, "Tuple", "Tuple Call", &["tuple"]),
-            "gather" => Self::generic_native_call(app, mic, "Gather", "Gather", &["gather"]),
-            "chime" => Self::generic_native_call(app, mic, "Amazon Chime", "Amazon Chime", &["amazon chime", "chime"]),
-            "ringcentral" | "glip" => Self::generic_native_call(app, mic, "RingCentral", "RingCentral Meeting", &["ringcentral"]),
-            "goto" | "g2mcomm" => Self::generic_native_call(app, mic, "GoTo Meeting", "GoTo Meeting", &["goto", "gotomeeting"]),
-            "skype" | "skypeforlinux" => Self::generic_native_call(app, mic, "Skype", "Skype Call", &["skype"]),
-            "around" => Self::generic_native_call(app, mic, "Around", "Around Call", &["around"]),
-            "tandem" => Self::generic_native_call(app, mic, "Tandem", "Tandem Call", &["tandem"]),
+            "whatsapp" => Self::generic_native_call(app, microphone_active, "WhatsApp", "WhatsApp Call", &["whatsapp"]),
+            "telegram" | "telegram-desktop" => Self::generic_native_call(app, microphone_active, "Telegram", "Telegram Call", &["telegram"]),
+            "signal" | "signal-desktop" => Self::generic_native_call(app, microphone_active, "Signal", "Signal Call", &["signal"]),
+            "messenger" => Self::generic_native_call(app, microphone_active, "Messenger", "Messenger Call", &["messenger"]),
+            "viber" => Self::generic_native_call(app, microphone_active, "Viber", "Viber Call", &["viber"]),
+            "lark" | "feishu" => Self::generic_native_call(app, microphone_active, "Lark", "Lark Meeting", &["lark", "feishu"]),
+            "element" | "element-desktop" => Self::generic_native_call(app, microphone_active, "Element", "Element Call", &["element"]),
+            "figma" | "figma-linux" => Self::generic_native_call(app, microphone_active, "Figma Audio", "Figma Audio", &["figma"]),
+            "tuple" => Self::generic_native_call(app, microphone_active, "Tuple", "Tuple Call", &["tuple"]),
+            "gather" => Self::generic_native_call(app, microphone_active, "Gather", "Gather", &["gather"]),
+            "chime" => Self::generic_native_call(app, microphone_active, "Amazon Chime", "Amazon Chime", &["amazon chime", "chime"]),
+            "ringcentral" | "glip" => Self::generic_native_call(app, microphone_active, "RingCentral", "RingCentral Meeting", &["ringcentral"]),
+            "goto" | "g2mcomm" => Self::generic_native_call(app, microphone_active, "GoTo Meeting", "GoTo Meeting", &["goto", "gotomeeting"]),
+            "skype" | "skypeforlinux" => Self::generic_native_call(app, microphone_active, "Skype", "Skype Call", &["skype"]),
+            "around" => Self::generic_native_call(app, microphone_active, "Around", "Around Call", &["around"]),
+            "tandem" => Self::generic_native_call(app, microphone_active, "Tandem", "Tandem Call", &["tandem"]),
             _ => None,
         }
     }
 
     fn generic_native_call(
         app: &AppSnapshot,
-        mic: bool,
+        microphone_active: bool,
         source: &str,
         fallback_title: &str,
         lobby: &[&str],
     ) -> Option<DetectedMeeting> {
-        if !mic {
+        if !microphone_active {
             return None;
         }
         let specific = app
@@ -370,7 +370,7 @@ impl MeetingMatcher {
 
         // Muted in Google Meet: the browser releases the microphone while the call
         // keeps playing. Only a Meet call title counts then, never the Meet home page.
-        if !app.has_mic {
+        if !app.has_microphone {
             if !app.has_output {
                 return None;
             }
@@ -386,7 +386,7 @@ impl MeetingMatcher {
 
     /// Universal WebRTC fallback: the browser both records and plays.
     fn webrtc_fallback(browser_name: &str, app: &AppSnapshot) -> Option<DetectedMeeting> {
-        if !app.has_mic || !app.has_output {
+        if !app.has_microphone || !app.has_output {
             return None;
         }
         let titles: Vec<String> = app
@@ -420,7 +420,7 @@ fn match_known_web_platform(title: &str) -> Option<DetectedMeeting> {
     let lower = title.to_lowercase();
 
     // 1. Google Meet: "Meet – abc-defg-hij" or "Meet - Weekly Standup"
-    if let Some(rest) = strip_prefix_ci(title, &["meet – ", "meet - ", "meet — ", "google meet – ", "google meet - "]) {
+    if let Some(rest) = strip_prefix_ignore_case(title, &["meet – ", "meet - ", "meet — ", "google meet – ", "google meet - "]) {
         let trimmed = rest.trim();
         let is_code = is_google_meet_code(trimmed);
         let display = if is_code || trimmed.is_empty() { "Google Meet".to_string() } else { trimmed.to_string() };
@@ -628,8 +628,8 @@ fn strip_leading_badge(raw: &str) -> String {
 fn strip_suffix(s: &str, suffixes: &[&str]) -> Option<String> {
     let lower = s.to_lowercase();
     for suffix in suffixes {
-        let sl = suffix.to_lowercase();
-        if lower.ends_with(&sl) && s.len() >= suffix.len() {
+        let suffix_lower = suffix.to_lowercase();
+        if lower.ends_with(&suffix_lower) && s.len() >= suffix.len() {
             let cut = s.len() - suffix.len();
             if s.is_char_boundary(cut) {
                 return Some(s[..cut].trim().to_string());
@@ -639,7 +639,7 @@ fn strip_suffix(s: &str, suffixes: &[&str]) -> Option<String> {
     None
 }
 
-fn strip_prefix_ci<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+fn strip_prefix_ignore_case<'a>(s: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     let lower = s.to_lowercase();
     for prefix in prefixes {
         if lower.starts_with(prefix) && s.is_char_boundary(prefix.len()) {
@@ -656,7 +656,7 @@ fn clean_slack_title(raw: &str) -> String {
             s = stripped;
         }
     }
-    if let Some(rest) = strip_prefix_ci(&s, &["huddle in ", "huddle with ", "huddle - ", "huddle – ", "huddle: "]) {
+    if let Some(rest) = strip_prefix_ignore_case(&s, &["huddle in ", "huddle with ", "huddle - ", "huddle – ", "huddle: "]) {
         s = rest.trim().to_string();
     }
     if s.eq_ignore_ascii_case("huddle") || s.eq_ignore_ascii_case("slack") {
@@ -673,7 +673,7 @@ fn strip_platform_brand(title: &str, source: &str) -> String {
             s = stripped;
         }
         let prefix = format!("{}{}", source.to_lowercase(), sep);
-        if let Some(rest) = strip_prefix_ci(&s, &[&prefix]) {
+        if let Some(rest) = strip_prefix_ignore_case(&s, &[&prefix]) {
             s = rest.trim().to_string();
         }
     }
@@ -747,7 +747,7 @@ impl MeetingTracker {
         }
 
         if let Some(current) = &self.active {
-            // A guess never replaces a sure title (e.g. the user switched away from the Meet tab).
+            // A low-confidence match never replaces a high-confidence title (e.g. the user switched away from the Meet tab).
             let changed = current.title != detected.title || current.source != detected.source;
             if changed && (detected.high_confidence || !current.high_confidence) {
                 self.active = Some(detected.clone());
@@ -786,9 +786,9 @@ impl MeetingTracker {
 /* ----------------------------- runtime state ------------------------------ */
 
 /// Dismisses the current call; hides the banner when it was showing.
-fn silence(app: &Arc<App>) {
+fn suppress_detection(app: &Arc<App>) {
     let was_active = {
-        let mut tracker = app.meeting_detect.lock().unwrap();
+        let mut tracker = app.meeting_tracker.lock().unwrap();
         let was_active = tracker.active.is_some();
         tracker.dismiss();
         was_active
@@ -813,7 +813,7 @@ pub fn start_monitor(app: Arc<App>) {
                 continue;
             }
             if app.meeting.lock().unwrap().is_active() {
-                silence(&app);
+                suppress_detection(&app);
                 continue;
             }
             let snapshot = spawn_blocking(probe_system).await.unwrap_or_default();
@@ -822,10 +822,10 @@ pub fn start_monitor(app: Arc<App>) {
                 continue;
             }
             if app.meeting.lock().unwrap().is_active() {
-                silence(&app);
+                suppress_detection(&app);
                 continue;
             }
-            let action = app.meeting_detect.lock().unwrap().step(MeetingMatcher::detect(&snapshot));
+            let action = app.meeting_tracker.lock().unwrap().step(MeetingMatcher::detect(&snapshot));
             match action {
                 TrackerAction::Show(meeting) => shell::show_meeting_banner(&app.handle, &meeting),
                 TrackerAction::Update(meeting) => shell::update_meeting_banner(&app.handle, &meeting),
@@ -836,20 +836,20 @@ pub fn start_monitor(app: Arc<App>) {
     });
 }
 
-pub fn apply_enabled(app: &Arc<App>) {
+pub fn apply_detection_setting(app: &Arc<App>) {
     if !app.config().detect_meetings {
-        *app.meeting_detect.lock().unwrap() = MeetingTracker::default();
+        *app.meeting_tracker.lock().unwrap() = MeetingTracker::default();
         shell::hide_meeting_banner(&app.handle);
     }
 }
 
 pub fn dismiss_banner(app: &Arc<App>) {
-    app.meeting_detect.lock().unwrap().dismiss();
+    app.meeting_tracker.lock().unwrap().dismiss();
     shell::hide_meeting_banner(&app.handle);
 }
 
 pub fn start_detected_meeting(app: &Arc<App>) {
-    let title = app.meeting_detect.lock().unwrap().active.as_ref().map(|m| m.title.clone());
+    let title = app.meeting_tracker.lock().unwrap().active.as_ref().map(|m| m.title.clone());
     dismiss_banner(app);
     meeting::start_with_title(app, title);
     shell::show_main(app, "meeting");
@@ -874,8 +874,8 @@ fn probe_system() -> SystemSnapshot {
         EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
     };
 
-    struct ComGuard(bool);
-    impl Drop for ComGuard {
+    struct ComInitialization(bool);
+    impl Drop for ComInitialization {
         fn drop(&mut self) {
             if self.0 {
                 unsafe { CoUninitialize() };
@@ -938,8 +938,8 @@ fn probe_system() -> SystemSnapshot {
     }
 
     let self_pid = std::process::id();
-    let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let _guard = ComGuard(com_ok);
+    let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let _com_initialization = ComInitialization(com_initialized);
 
     let Ok(enumerator) = (unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) }) else {
         return SystemSnapshot::default();
@@ -948,7 +948,7 @@ fn probe_system() -> SystemSnapshot {
     let mut apps_by_name: HashMap<String, AppSnapshot> = HashMap::new();
     let mut pid_cache: HashMap<u32, Option<String>> = HashMap::new();
 
-    for (pids, is_mic) in [(active_pids(&enumerator, eCapture), true), (active_pids(&enumerator, eRender), false)] {
+    for (pids, is_microphone) in [(active_pids(&enumerator, eCapture), true), (active_pids(&enumerator, eRender), false)] {
         for pid in pids {
             if pid == self_pid {
                 continue;
@@ -964,8 +964,8 @@ fn probe_system() -> SystemSnapshot {
                 process_name: name,
                 ..AppSnapshot::default()
             });
-            if is_mic {
-                entry.has_mic = true;
+            if is_microphone {
+                entry.has_microphone = true;
             } else {
                 entry.has_output = true;
             }
@@ -977,15 +977,15 @@ fn probe_system() -> SystemSnapshot {
         return SystemSnapshot::default();
     }
 
-    struct EnumCtx<'a> {
+    struct EnumWindowsContext<'a> {
         foreground: HWND,
         self_pid: u32,
         pid_cache: &'a mut HashMap<u32, Option<String>>,
         apps_by_name: &'a mut HashMap<String, AppSnapshot>,
     }
 
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = &mut *(lparam.0 as *mut EnumCtx<'_>);
+    unsafe extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut EnumWindowsContext<'_>);
         if !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
         }
@@ -1020,14 +1020,14 @@ fn probe_system() -> SystemSnapshot {
     }
 
     let foreground = unsafe { GetForegroundWindow() };
-    let mut ctx = EnumCtx {
+    let mut ctx = EnumWindowsContext {
         foreground,
         self_pid,
         pid_cache: &mut pid_cache,
         apps_by_name: &mut apps_by_name,
     };
     unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut _ as isize));
+        let _ = EnumWindows(Some(enum_windows_callback), LPARAM(&mut ctx as *mut _ as isize));
     }
 
     SystemSnapshot { apps: apps_by_name.into_values().collect() }
@@ -1048,7 +1048,7 @@ fn parse_pactl_streams(output: &str) -> Vec<PactlStream> {
     let mut streams = Vec::new();
     let mut current: Option<PactlStream> = None;
 
-    let flush = |streams: &mut Vec<PactlStream>, current: &mut Option<PactlStream>| {
+    let push_current = |streams: &mut Vec<PactlStream>, current: &mut Option<PactlStream>| {
         if let Some(stream) = current.take() {
             if !stream.corked && !stream.binary.is_empty() {
                 streams.push(stream);
@@ -1059,26 +1059,26 @@ fn parse_pactl_streams(output: &str) -> Vec<PactlStream> {
     for raw_line in output.lines() {
         let line = raw_line.trim();
         if (raw_line.starts_with("Source Output #") || raw_line.starts_with("Sink Input #")) && !raw_line.starts_with(' ') {
-            flush(&mut streams, &mut current);
+            push_current(&mut streams, &mut current);
             current = Some(PactlStream { pid: None, binary: String::new(), corked: false });
             continue;
         }
         let Some(stream) = current.as_mut() else {
             continue;
         };
-        if let Some(val) = line.strip_prefix("Corked:") {
-            stream.corked = val.trim().eq_ignore_ascii_case("yes");
-        } else if let Some(val) = line.strip_prefix("application.process.id =") {
-            stream.pid = val.trim().trim_matches('"').parse::<u32>().ok();
-        } else if let Some(val) = line.strip_prefix("application.process.binary =") {
-            stream.binary = normalize_process_name(val);
-        } else if let Some(val) = line.strip_prefix("application.name =") {
+        if let Some(value) = line.strip_prefix("Corked:") {
+            stream.corked = value.trim().eq_ignore_ascii_case("yes");
+        } else if let Some(value) = line.strip_prefix("application.process.id =") {
+            stream.pid = value.trim().trim_matches('"').parse::<u32>().ok();
+        } else if let Some(value) = line.strip_prefix("application.process.binary =") {
+            stream.binary = normalize_process_name(value);
+        } else if let Some(value) = line.strip_prefix("application.name =") {
             if stream.binary.is_empty() {
-                stream.binary = normalize_process_name(val);
+                stream.binary = normalize_process_name(value);
             }
         }
     }
-    flush(&mut streams, &mut current);
+    push_current(&mut streams, &mut current);
     streams
 }
 
@@ -1091,7 +1091,7 @@ fn probe_system() -> SystemSnapshot {
     fn run_pactl(kind: &str) -> Vec<PactlStream> {
         use std::io::Read;
         use std::time::Instant;
-        static MISSING: std::sync::Once = std::sync::Once::new();
+        static PACTL_MISSING_REPORTED: std::sync::Once = std::sync::Once::new();
         let child = Command::new("pactl")
             .args(["list", kind])
             .env("LC_ALL", "C")
@@ -1102,7 +1102,7 @@ fn probe_system() -> SystemSnapshot {
         let mut child = match child {
             Ok(child) => child,
             Err(err) => {
-                MISSING.call_once(|| eprintln!("meeting detection off: pactl did not start ({err}); install pulseaudio-utils"));
+                PACTL_MISSING_REPORTED.call_once(|| eprintln!("meeting detection off: pactl did not start ({err}); install pulseaudio-utils"));
                 return Vec::new();
             }
         };
@@ -1142,7 +1142,7 @@ fn probe_system() -> SystemSnapshot {
     let self_pid = std::process::id();
     let mut apps_by_name: HashMap<String, AppSnapshot> = HashMap::new();
 
-    for (streams, is_mic) in [(run_pactl("source-outputs"), true), (run_pactl("sink-inputs"), false)] {
+    for (streams, is_microphone) in [(run_pactl("source-outputs"), true), (run_pactl("sink-inputs"), false)] {
         for stream in streams {
             if stream.pid == Some(self_pid) {
                 continue;
@@ -1161,8 +1161,8 @@ fn probe_system() -> SystemSnapshot {
                 process_name: name,
                 ..AppSnapshot::default()
             });
-            if is_mic {
-                entry.has_mic = true;
+            if is_microphone {
+                entry.has_microphone = true;
             } else {
                 entry.has_output = true;
             }
@@ -1188,25 +1188,25 @@ fn collect_x11_windows(
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
 
-    let Ok((conn, screen_num)) = x11rb::connect(None) else {
+    let Ok((connection, screen_num)) = x11rb::connect(None) else {
         return;
     };
-    let root = conn.setup().roots[screen_num].root;
+    let root = connection.setup().roots[screen_num].root;
 
-    let intern = |name: &[u8]| conn.intern_atom(false, name).ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
+    let intern = |name: &[u8]| connection.intern_atom(false, name).ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
     let Some(net_client_list) = intern(b"_NET_CLIENT_LIST") else { return };
     let Some(net_active_window) = intern(b"_NET_ACTIVE_WINDOW") else { return };
     let Some(net_wm_name) = intern(b"_NET_WM_NAME") else { return };
     let Some(net_wm_pid) = intern(b"_NET_WM_PID") else { return };
     let Some(utf8_string) = intern(b"UTF8_STRING") else { return };
 
-    let active_win = conn
+    let active_window = connection
         .get_property(false, root, net_active_window, AtomEnum::WINDOW, 0, 1)
         .ok()
         .and_then(|c| c.reply().ok())
         .and_then(|r| r.value32()?.next());
 
-    let Ok(list_cookie) = conn.get_property(false, root, net_client_list, AtomEnum::WINDOW, 0, 1024) else {
+    let Ok(list_cookie) = connection.get_property(false, root, net_client_list, AtomEnum::WINDOW, 0, 1024) else {
         return;
     };
     let Ok(list_reply) = list_cookie.reply() else {
@@ -1216,9 +1216,9 @@ fn collect_x11_windows(
         return;
     };
 
-    for win in windows {
-        let Some(pid) = conn
-            .get_property(false, win, net_wm_pid, AtomEnum::CARDINAL, 0, 1)
+    for window in windows {
+        let Some(pid) = connection
+            .get_property(false, window, net_wm_pid, AtomEnum::CARDINAL, 0, 1)
             .ok()
             .and_then(|c| c.reply().ok())
             .and_then(|r| r.value32()?.next())
@@ -1235,19 +1235,19 @@ fn collect_x11_windows(
             continue;
         };
 
-        let is_active = active_win == Some(win);
+        let is_active = active_window == Some(window);
         if is_active {
             app.is_frontmost = true;
         }
 
-        let title = conn
-            .get_property(false, win, net_wm_name, utf8_string, 0, 1024)
+        let title = connection
+            .get_property(false, window, net_wm_name, utf8_string, 0, 1024)
             .ok()
             .and_then(|c| c.reply().ok())
             .filter(|r| !r.value.is_empty())
             .map(|r| String::from_utf8_lossy(&r.value).trim().to_string())
             .or_else(|| {
-                conn.get_property(false, win, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 1024)
+                connection.get_property(false, window, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 1024)
                     .ok()
                     .and_then(|c| c.reply().ok())
                     .filter(|r| !r.value.is_empty())
@@ -1277,83 +1277,83 @@ fn probe_system() -> SystemSnapshot {
 mod tests {
     use super::*;
 
-    fn snap(apps: Vec<AppSnapshot>) -> SystemSnapshot {
+    fn system_snapshot(apps: Vec<AppSnapshot>) -> SystemSnapshot {
         SystemSnapshot { apps }
     }
 
     #[test]
     fn detects_google_meet_code_and_named_meeting_on_windows_and_linux() {
-        let code_call = snap(vec![AppSnapshot {
+        let code_call = system_snapshot(vec![AppSnapshot {
             process_name: "chrome.exe".into(),
             window_titles: vec!["Meet – abc-defg-hij - Google Chrome".into()],
             is_frontmost: true,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&code_call).unwrap();
-        assert_eq!(m.source, "Google Meet");
-        assert_eq!(m.title, "Google Meet");
-        assert!(m.is_generic_title);
-        assert!(m.high_confidence);
+        let meeting = MeetingMatcher::detect(&code_call).unwrap();
+        assert_eq!(meeting.source, "Google Meet");
+        assert_eq!(meeting.title, "Google Meet");
+        assert!(meeting.is_generic_title);
+        assert!(meeting.high_confidence);
 
-        let named_call = snap(vec![AppSnapshot {
+        let named_call = system_snapshot(vec![AppSnapshot {
             process_name: "google-chrome".into(),
             window_titles: vec!["Meet - Q4 Product Review - Google Chrome - Work".into()],
             is_frontmost: false,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&named_call).unwrap();
-        assert_eq!(m.source, "Google Meet");
-        assert_eq!(m.title, "Q4 Product Review");
-        assert!(!m.is_generic_title);
+        let meeting = MeetingMatcher::detect(&named_call).unwrap();
+        assert_eq!(meeting.source, "Google Meet");
+        assert_eq!(meeting.title, "Q4 Product Review");
+        assert!(!meeting.is_generic_title);
     }
 
     #[test]
     fn detects_native_call_apps_on_windows_and_linux() {
-        let zoom = snap(vec![AppSnapshot {
+        let zoom = system_snapshot(vec![AppSnapshot {
             process_name: "Zoom.exe".into(),
             window_titles: vec!["Zoom Workplace".into(), "Weekly All-Hands".into()],
             is_frontmost: true,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&zoom).unwrap();
-        assert_eq!(m.source, "Zoom");
-        assert_eq!(m.title, "Weekly All-Hands");
+        let meeting = MeetingMatcher::detect(&zoom).unwrap();
+        assert_eq!(meeting.source, "Zoom");
+        assert_eq!(meeting.title, "Weekly All-Hands");
 
-        let teams = snap(vec![AppSnapshot {
+        let teams = system_snapshot(vec![AppSnapshot {
             process_name: "ms-teams.exe".into(),
             window_titles: vec!["Sprint Planning | Microsoft Teams".into()],
             is_frontmost: false,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&teams).unwrap();
-        assert_eq!(m.source, "Microsoft Teams");
-        assert_eq!(m.title, "Sprint Planning");
+        let meeting = MeetingMatcher::detect(&teams).unwrap();
+        assert_eq!(meeting.source, "Microsoft Teams");
+        assert_eq!(meeting.title, "Sprint Planning");
 
-        let slack = snap(vec![AppSnapshot {
+        let slack = system_snapshot(vec![AppSnapshot {
             process_name: "slack".into(),
             window_titles: vec!["Huddle in #engineering - Slack".into()],
             is_frontmost: false,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&slack).unwrap();
-        assert_eq!(m.source, "Slack Huddle");
-        assert_eq!(m.title, "#engineering");
+        let meeting = MeetingMatcher::detect(&slack).unwrap();
+        assert_eq!(meeting.source, "Slack Huddle");
+        assert_eq!(meeting.title, "#engineering");
 
-        let discord = snap(vec![AppSnapshot {
+        let discord = system_snapshot(vec![AppSnapshot {
             process_name: "discord".into(),
             window_titles: vec!["#standup | Team - Discord".into()],
             is_frontmost: false,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&discord).unwrap();
-        assert_eq!(m.source, "Discord");
-        assert_eq!(m.title, "#standup | Team");
+        let meeting = MeetingMatcher::detect(&discord).unwrap();
+        assert_eq!(meeting.source, "Discord");
+        assert_eq!(meeting.title, "#standup | Team");
     }
 
     #[test]
@@ -1364,60 +1364,60 @@ mod tests {
             ("brave-browser", "Podcast Ep 12 - Riverside - Brave", "Riverside", "Podcast Ep 12"),
             ("zen-bin", "Intro Call | Cal.com — Zen Browser", "Cal Video", "Intro Call"),
         ];
-        for (proc_name, title, expected_source, expected_title) in cases {
-            let s = snap(vec![AppSnapshot {
-                process_name: proc_name.into(),
+        for (process_name, title, expected_source, expected_title) in cases {
+            let snapshot = system_snapshot(vec![AppSnapshot {
+                process_name: process_name.into(),
                 window_titles: vec![title.into()],
                 is_frontmost: true,
-                has_mic: true,
+                has_microphone: true,
                 has_output: true,
             }]);
-            let m = MeetingMatcher::detect(&s).unwrap();
-            assert_eq!(m.source, expected_source);
-            assert_eq!(m.title, expected_title);
+            let meeting = MeetingMatcher::detect(&snapshot).unwrap();
+            assert_eq!(meeting.source, expected_source);
+            assert_eq!(meeting.title, expected_title);
         }
     }
 
     #[test]
     fn universal_webrtc_fallback_and_exclusions() {
-        let custom = snap(vec![AppSnapshot {
+        let custom = system_snapshot(vec![AppSnapshot {
             process_name: "chrome".into(),
             window_titles: vec!["Investor Call - AcmeMeet - Google Chrome".into()],
             is_frontmost: true,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&custom).unwrap();
-        assert_eq!(m.source, "Google Chrome");
-        assert_eq!(m.title, "Investor Call - AcmeMeet");
-        assert!(!m.high_confidence);
+        let meeting = MeetingMatcher::detect(&custom).unwrap();
+        assert_eq!(meeting.source, "Google Chrome");
+        assert_eq!(meeting.title, "Investor Call - AcmeMeet");
+        assert!(!meeting.high_confidence);
 
         for excluded in ["ChatGPT - Google Chrome", "Claude - Brave", "YouTube - Music Mix - Firefox", "Loom Recording - Microsoft Edge"] {
-            let s = snap(vec![AppSnapshot {
+            let snapshot = system_snapshot(vec![AppSnapshot {
                 process_name: "chrome".into(),
                 window_titles: vec![excluded.into()],
                 is_frontmost: true,
-                has_mic: true,
+                has_microphone: true,
                 has_output: true,
             }]);
-            assert!(MeetingMatcher::detect(&s).is_none(), "should exclude {excluded}");
+            assert!(MeetingMatcher::detect(&snapshot).is_none(), "should exclude {excluded}");
         }
     }
 
     #[test]
     fn pure_wayland_browser_fallback_when_no_x11_titles() {
-        let s = snap(vec![AppSnapshot {
+        let snapshot = system_snapshot(vec![AppSnapshot {
             process_name: "firefox".into(),
             window_titles: vec![],
             is_frontmost: false,
-            has_mic: true,
+            has_microphone: true,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&s).unwrap();
-        assert_eq!(m.source, "Firefox");
-        assert_eq!(m.title, "Firefox Meeting");
-        assert!(m.is_generic_title);
-        assert!(!m.high_confidence);
+        let meeting = MeetingMatcher::detect(&snapshot).unwrap();
+        assert_eq!(meeting.source, "Firefox");
+        assert_eq!(meeting.title, "Firefox Meeting");
+        assert!(meeting.is_generic_title);
+        assert!(!meeting.high_confidence);
     }
 
     #[test]
@@ -1489,7 +1489,7 @@ Source Output #43
     }
 
     #[test]
-    fn tracker_keeps_sure_title_over_later_guess() {
+    fn tracker_keeps_high_confidence_title_over_later_low_confidence_match() {
         let mut tracker = MeetingTracker::default();
         let meet = DetectedMeeting {
             id: "google-meet:sync".into(),
@@ -1512,7 +1512,7 @@ Source Output #43
 
     #[test]
     fn browser_without_microphone_is_no_meeting() {
-        let s = snap(vec![AppSnapshot {
+        let snapshot = system_snapshot(vec![AppSnapshot {
             process_name: "chrome".into(),
             window_titles: vec![
                 "WhatsApp - Google Chrome".into(),
@@ -1520,34 +1520,34 @@ Source Output #43
                 "Google Meet - Google Chrome".into(),
             ],
             is_frontmost: true,
-            has_mic: false,
+            has_microphone: false,
             has_output: true,
         }]);
-        assert_eq!(MeetingMatcher::detect(&s), None);
+        assert_eq!(MeetingMatcher::detect(&snapshot), None);
 
-        let muted_meet = snap(vec![AppSnapshot {
+        let muted_meet = system_snapshot(vec![AppSnapshot {
             process_name: "chrome".into(),
             window_titles: vec!["Meet – Weekly Sync - Google Chrome".into()],
             is_frontmost: true,
-            has_mic: false,
+            has_microphone: false,
             has_output: true,
         }]);
-        let m = MeetingMatcher::detect(&muted_meet).unwrap();
-        assert_eq!(m.title, "Weekly Sync");
-        assert!(!m.high_confidence);
+        let meeting = MeetingMatcher::detect(&muted_meet).unwrap();
+        assert_eq!(meeting.title, "Weekly Sync");
+        assert!(!meeting.high_confidence);
     }
 
     #[test]
     fn tracker_requires_two_polls_for_low_confidence() {
         let mut tracker = MeetingTracker::default();
-        let low = DetectedMeeting {
+        let low_confidence = DetectedMeeting {
             id: "web:chrome:call".into(),
             source: "Google Chrome".into(),
             title: "Custom Call".into(),
             is_generic_title: false,
             high_confidence: false,
         };
-        assert_eq!(tracker.step(Some(low.clone())), TrackerAction::None);
-        assert_eq!(tracker.step(Some(low.clone())), TrackerAction::Show(low));
+        assert_eq!(tracker.step(Some(low_confidence.clone())), TrackerAction::None);
+        assert_eq!(tracker.step(Some(low_confidence.clone())), TrackerAction::Show(low_confidence));
     }
 }

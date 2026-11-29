@@ -5,7 +5,7 @@
 #    hotkey is pressed with real input events, and the text must arrive there.
 # On a machine with a sound card whose microphone hears what the speakers play
 # (CI installs the VB-CABLE virtual one), a sound plays and the test also covers
-# the microphone, the loopback, a dictation and a meeting against a stand-in for Soniox.
+# the microphone, the loopback, a dictation and a meeting against a simulation of Soniox.
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = "Stop"
 $Exe = (Resolve-Path $Exe).Path
@@ -17,25 +17,25 @@ Add-Type -Namespace Native -Name Keys -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, System.UIntPtr extra);
 '@
-function Foreground {
+function Get-ForegroundTitle {
     $title = New-Object System.Text.StringBuilder 256
     [Native.Keys]::GetWindowText([Native.Keys]::GetForegroundWindow(), $title, 256) | Out-Null
     $title.ToString()
 }
 function Press-Hotkey {
-    $control, $shift, $space, $up = 0x11, 0x10, 0x20, 2
+    $control, $shift, $space, $keyUp = 0x11, 0x10, 0x20, 2
     foreach ($key in $control, $shift, $space) { [Native.Keys]::keybd_event($key, 0, 0, [UIntPtr]::Zero) }
-    foreach ($key in $space, $shift, $control) { [Native.Keys]::keybd_event($key, 0, $up, [UIntPtr]::Zero) }
+    foreach ($key in $space, $shift, $control) { [Native.Keys]::keybd_event($key, 0, $keyUp, [UIntPtr]::Zero) }
 }
-# For a person after the run: CI uploads screens/ also when a test fails.
-function Save-Screen([string]$Name) {
+# For a person after the run: CI uploads screenshots/ also when a test fails.
+function Save-Screenshot([string]$Name) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    New-Item -ItemType Directory -Force "screens" | Out-Null
+    New-Item -ItemType Directory -Force "screenshots" | Out-Null
     $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
     $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
     $graphics.CopyFromScreen($screen.Left, $screen.Top, 0, 0, $bitmap.Size)
-    $bitmap.Save((Join-Path "screens" "windows-$Name.png"))
+    $bitmap.Save((Join-Path "screenshots" "windows-$Name.png"))
     $graphics.Dispose()
     $bitmap.Dispose()
 }
@@ -65,32 +65,32 @@ function Self-Test([string]$Name) {
 # The hotkey is pressed while another app's text box has the keyboard. With
 # $Dictation the text is spoken (a sound is playing) and a meeting follows.
 function End-To-End([bool]$Dictation, [string]$Expect) {
-    $dir = New-DataDir "e2e-$Dictation"
+    $dir = New-DataDir "end-to-end-$Dictation"
     $typed = Join-Path $dir "typed.txt"
-    $target = Start-Process powershell -PassThru -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "target.ps1"), $typed
+    $target = Start-Process powershell -PassThru -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "dictation-target.ps1"), $typed
     Wait-For "$typed.ready" 20
     $app = Start-App "--selftest-e2e"
     Wait-For (Join-Path $dir "selftest-ready") 30
     Start-Sleep -Milliseconds 500
-    if ((Foreground) -ne "Target") { throw "the target window does not have the keyboard, '$(Foreground)' has it" }
+    if ((Get-ForegroundTitle) -ne "Target") { throw "the target window does not have the keyboard, '$(Get-ForegroundTitle)' has it" }
 
     # The meeting banner's Dismiss is clicked; the other app must keep the keyboard.
     Wait-For (Join-Path $dir "selftest-banner") 20
     $x, $y = (Get-Content (Join-Path $dir "selftest-banner")).Split(" ")
-    Save-Screen "banner-before-click"
+    Save-Screenshot "banner-before-click"
     [Native.Keys]::SetCursorPos([int]$x, [int]$y) | Out-Null
     [Native.Keys]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     [Native.Keys]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 500
-    Save-Screen "banner-after-click"
-    $bannerFront = Foreground
+    Save-Screenshot "banner-after-click"
+    $foregroundAfterBannerClick = Get-ForegroundTitle
     Set-Content (Join-Path $dir "selftest-banner-clicked") "clicked"
     Start-Sleep -Seconds 1
-    Write-Host "in front after the banner click: '$bannerFront', then '$(Foreground)'"
+    Write-Host "in front after the banner click: '$foregroundAfterBannerClick', then '$(Get-ForegroundTitle)'"
 
     Press-Hotkey
     Start-Sleep -Milliseconds 500
-    if ((Foreground) -ne "Target") { throw "the pill took the keyboard: '$(Foreground)' is in front" }
+    if ((Get-ForegroundTitle) -ne "Target") { throw "the indicator took the keyboard: '$(Get-ForegroundTitle)' is in front" }
     if ($Dictation) {
         Start-Sleep -Seconds 4
         Press-Hotkey
@@ -106,13 +106,13 @@ function End-To-End([bool]$Dictation, [string]$Expect) {
     Write-Host "typed into the other app: $text"
     if ($text -notmatch $Expect) {
         Write-Host "keys the other app saw: $(if (Test-Path "$typed.keys") { (Get-Content "$typed.keys") -join ' | ' })"
-        Write-Host "clipboard: $(Get-Clipboard)   in front: $(Foreground)"
+        Write-Host "clipboard: $(Get-Clipboard)   in front: $(Get-ForegroundTitle)"
     }
     Stop-Process -Id $target.Id -Force
-    if ($bannerFront -ne "Target") { throw "the meeting banner took the keyboard: '$bannerFront' was in front" }
+    if ($foregroundAfterBannerClick -ne "Target") { throw "the meeting banner took the keyboard: '$foregroundAfterBannerClick' was in front" }
     if ($app.ExitCode -ne 0) { throw "end-to-end self-test failed" }
     if ($text -notmatch $Expect) { throw "the text did not arrive in the other app" }
-    Write-Host "ok   hotkey -> pill -> paste into another app"
+    Write-Host "ok   hotkey -> indicator -> paste into another app"
 }
 
 Write-Host "== self-test"
@@ -151,13 +151,13 @@ try {
     Self-Test "sound" | Out-Null
     Remove-Item Env:TRANSCRIPTOR_EXPECT_AUDIO
 
-    Write-Host "== dictation and meeting, against a stand-in for Soniox"
-    $mock = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList (Join-Path $PSScriptRoot "mock-soniox.py"), "8765"
+    Write-Host "== dictation and meeting, against a simulation of Soniox"
+    $simulator = Start-Process python -PassThru -WindowStyle Hidden -ArgumentList (Join-Path $PSScriptRoot "mock-soniox.py"), "8765"
     Start-Sleep -Seconds 2
     $env:SONIOX_API_KEY = "mock"
     $env:TRANSCRIPTOR_SONIOX_URL = "ws://127.0.0.1:8765"
     End-To-End $true "heard"
-    Stop-Process -Id $mock.Id -Force
+    Stop-Process -Id $simulator.Id -Force
     Write-Host "ok   VERIFIED WITH A VIRTUAL SOUND CARD: microphone, loopback, dictation, meeting"
 } catch {
     Write-Host "NOT VERIFIED ON THIS MACHINE: microphone, loopback, dictation and meeting ($_)"

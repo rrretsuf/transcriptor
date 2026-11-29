@@ -14,13 +14,13 @@ applyTheme();
 
 function render(meeting) {
   const title = meeting.title || meeting.source || "Meeting";
-  const same = title.trim().toLowerCase() === (meeting.source || "").trim().toLowerCase();
+  const titleIsSource = title.trim().toLowerCase() === (meeting.source || "").trim().toLowerCase();
   $("title").textContent = title;
-  $("source").textContent = same ? "Meeting detected" : (meeting.source || "Meeting detected");
+  $("source").textContent = titleIsSource ? "Meeting detected" : (meeting.source || "Meeting detected");
 }
 
-function apply(payload) {
-  const pill = $("pill");
+function applyPayload(payload) {
+  const banner = $("banner");
   if (typeof payload.dark === "boolean") {
     platformDark = payload.dark;
     applyTheme();
@@ -30,15 +30,15 @@ function apply(payload) {
   }
   if (payload.state === "show" || payload.state === "update") {
     render(payload.meeting);
-    requestAnimationFrame(() => pill.classList.remove("hidden"));
+    requestAnimationFrame(() => banner.classList.remove("hidden"));
   } else if (payload.state === "hide") {
-    pill.classList.add("hidden");
+    banner.classList.add("hidden");
   }
 }
 
-listen("meeting-banner", ({ payload }) => apply(payload));
+listen("meeting-banner", ({ payload }) => applyPayload(payload));
 // A banner shown before this page loaded missed its event.
-invoke("meeting_banner_current").then((payload) => payload && apply(payload));
+invoke("meeting_banner_current").then((payload) => payload && applyPayload(payload));
 
 $("start").addEventListener("click", () => invoke("meeting_banner_start"));
 $("dismiss").addEventListener("click", () => invoke("meeting_banner_dismiss"));

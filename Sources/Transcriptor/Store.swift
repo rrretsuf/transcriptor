@@ -24,13 +24,13 @@ final class Store: ObservableObject {
     private func writeJSON(_ url: URL, _ value: some Encodable) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let tmp = url.appendingPathExtension("tmp")
-        try encoder.encode(value).write(to: tmp, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+        let temporaryURL = url.appendingPathExtension("tmp")
+        try encoder.encode(value).write(to: temporaryURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporaryURL.path)
         if FileManager.default.fileExists(atPath: url.path) {
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temporaryURL)
         } else {
-            try FileManager.default.moveItem(at: tmp, to: url)
+            try FileManager.default.moveItem(at: temporaryURL, to: url)
         }
     }
 
@@ -68,9 +68,9 @@ final class Store: ObservableObject {
 
     func saveConfig(_ next: Config? = nil) throws {
         guard configReadable else { throw SaveError.unreadable("Settings file could not be read. It has not been overwritten.") }
-        var out = next ?? config
-        out.apiKey = ""
-        try writeJSON(path("config.json"), out)
+        var storedConfig = next ?? config
+        storedConfig.apiKey = ""
+        try writeJSON(path("config.json"), storedConfig)
         if let next { config = next }
     }
 
@@ -91,7 +91,7 @@ final class Store: ObservableObject {
         persistConfig()
     }
 
-    // Disk and keychain writes on every click would stutter the surface; batch them instead.
+    // Disk and keychain writes on every click would make the interface stutter; batch them instead.
     func persistConfig() {
         persistTask?.cancel()
         persistTask = Task { [weak self] in

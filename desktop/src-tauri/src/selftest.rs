@@ -43,7 +43,7 @@ async fn transcribe_pcm(pcm: Vec<u8>, api_key: String) -> (String, Option<String
 
 /// `--selftest-file speech.wav`: with SONIOX_API_KEY set the words must come
 /// back; without it Soniox must refuse the key. Needs no window system.
-pub fn file(path: &str) -> i32 {
+pub fn file_check(path: &str) -> i32 {
     let Ok(wav) = std::fs::read(path) else {
         println!("cannot read {path}");
         return 2;
@@ -135,30 +135,30 @@ async fn checks(app: &Arc<App>, report: &mut Report) {
             Err(_) => continue,
         };
         let started = std::time::Instant::now();
-        let (mut count, mut loudest, mut first, mut last, mut gap) = (0, 0.0_f32, 0, 0, 0);
+        let (mut count, mut peak_rms, mut first, mut last, mut longest_gap) = (0, 0.0_f32, 0, 0, 0);
         while let Ok(Some(chunk)) = tokio::time::timeout(Duration::from_millis(2000u64.saturating_sub(last)), chunks.recv()).await {
             let now = started.elapsed().as_millis() as u64;
             if count == 0 {
                 first = now;
             }
-            gap = gap.max(now - last);
+            longest_gap = longest_gap.max(now - last);
             last = now;
             count += 1;
-            loudest = loudest.max(chunk.rms);
+            peak_rms = peak_rms.max(chunk.rms);
         }
         drop(capture);
-        let heard = loudest > 0.01;
+        let signal_present = peak_rms > 0.01;
         let required = expects("mic") || (expects("system") && system);
-        let silent = expects("system") && !expects("mic") && !system;
+        let must_be_silent = expects("system") && !expects("mic") && !system;
         // Words can only appear as fast as the audio arrives: it must flow, not come in bursts.
-        let flowing = count > 40 && first < 600 && gap < 400;
-        let detail = format!("{count} chunks in 2 s, first after {first} ms, longest gap {gap} ms, loudest rms {loudest:.3}");
-        report.check(name, flowing && (!required || heard) && !(silent && heard), detail);
+        let continuous = count > 40 && first < 600 && longest_gap < 400;
+        let detail = format!("{count} chunks in 2 s, first after {first} ms, longest gap {longest_gap} ms, peak rms {peak_rms:.3}");
+        report.check(name, continuous && (!required || signal_present) && !(must_be_silent && signal_present), detail);
     }
 
     let probe = tauri::async_runtime::spawn_blocking(|| audio::probe_system_audio(Duration::from_secs(2))).await.unwrap();
     match probe {
-        Ok(loudest) => report.check("system audio alone", !expects("loopback") || loudest > 0.01, format!("loudest rms {loudest:.3}")),
+        Ok(peak_rms) => report.check("system audio alone", !expects("loopback") || peak_rms > 0.01, format!("peak rms {peak_rms:.3}")),
         Err(problem) => report.check("system audio alone", !expects("loopback"), problem),
     }
 
@@ -178,12 +178,12 @@ async fn checks(app: &Arc<App>, report: &mut Report) {
         _ => report.check("key store round trip", false, "no answer in 30 s: is the keyring waiting for a password?"),
     }
 
-    shell::show_pill(&app.handle);
+    shell::show_indicator(&app.handle);
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let visible = tauri::Manager::get_webview_window(&app.handle, "pill").is_some_and(|w| w.is_visible().unwrap_or(false));
-    shell::hide_pill(&app.handle);
-    let hidden = tauri::Manager::get_webview_window(&app.handle, "pill").is_some_and(|w| !w.is_visible().unwrap_or(true));
-    report.check("pill window", visible && hidden, format!("shown {visible}, hidden {hidden}"));
+    let visible = tauri::Manager::get_webview_window(&app.handle, "indicator").is_some_and(|w| w.is_visible().unwrap_or(false));
+    shell::hide_indicator(&app.handle);
+    let hidden = tauri::Manager::get_webview_window(&app.handle, "indicator").is_some_and(|w| !w.is_visible().unwrap_or(true));
+    report.check("indicator window", visible && hidden, format!("shown {visible}, hidden {hidden}"));
 
     shell::show_meeting_banner(&app.handle, &sample_meeting());
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -210,7 +210,7 @@ async fn checks(app: &Arc<App>, report: &mut Report) {
 
 /// With SONIOX_API_KEY: a real dictation, started and stopped by the hotkey.
 /// Without: the hotkey pastes a fixed sentence. Either way the text must land
-/// in the window that had the keyboard while the pill was on screen.
+/// in the window that had the keyboard while the indicator was on screen.
 async fn end_to_end(app: &Arc<App>, report: &mut Report) {
     let key = std::env::var("SONIOX_API_KEY").ok().filter(|k| !k.is_empty());
     let pressed = Arc::new(tokio::sync::Notify::new());
@@ -232,7 +232,7 @@ async fn end_to_end(app: &Arc<App>, report: &mut Report) {
     meeting_banner_click(app, report).await;
 
     if key.is_some() {
-        let spoken = async {
+        let first_entry_text = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 if let Some(entry) = app.store.lock().unwrap().history.first() {
@@ -240,27 +240,27 @@ async fn end_to_end(app: &Arc<App>, report: &mut Report) {
                 }
             }
         };
-        let text = tokio::time::timeout(Duration::from_secs(90), spoken).await.unwrap_or_default();
+        let text = tokio::time::timeout(Duration::from_secs(90), first_entry_text).await.unwrap_or_default();
         report.check("dictation by hotkey", !text.is_empty(), format!("{text:?}"));
         tokio::time::sleep(Duration::from_millis(800)).await;
         meeting_from_system_audio(app, report).await;
         return;
     }
-    let got = tokio::time::timeout(Duration::from_secs(60), pressed.notified()).await.is_ok();
-    report.check("hotkey press arrived", got, "global shortcut");
-    if !got {
+    let press_received = tokio::time::timeout(Duration::from_secs(60), pressed.notified()).await.is_ok();
+    report.check("hotkey press arrived", press_received, "global shortcut");
+    if !press_received {
         return;
     }
-    shell::show_pill(&app.handle);
+    shell::show_indicator(&app.handle);
     tokio::time::sleep(Duration::from_millis(700)).await;
     let outcome = paste::paste_at_cursor("Hello from Transcriptor", true, false).await;
     report.check("paste keys sent", outcome == paste::Outcome::Pasted, "Ctrl+V");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    shell::hide_pill(&app.handle);
+    shell::hide_indicator(&app.handle);
 }
 
-fn sample_meeting() -> crate::meeting_detect::DetectedMeeting {
-    crate::meeting_detect::DetectedMeeting {
+fn sample_meeting() -> crate::meeting_detection::DetectedMeeting {
+    crate::meeting_detection::DetectedMeeting {
         id: "google-meet:selftest".into(),
         source: "Google Meet".into(),
         title: "Design Review".into(),
@@ -281,7 +281,7 @@ async fn meeting_banner_click(app: &Arc<App>, report: &mut Report) {
     let (Ok(origin), Ok(scale)) = (banner.outer_position(), banner.scale_factor()) else {
         return report.check("meeting banner click", false, "banner position unknown");
     };
-    // The centre of Dismiss in meeting-banner.css: the pill is 356 x 48 and centred in the
+    // The centre of Dismiss in meeting-banner.css: the banner panel is 356 x 48 and centred in the
     // 420 x 96 window, 8 px from its top edge, or 10 px from its bottom edge on Windows.
     let (x, y) = (364.0, if cfg!(target_os = "windows") { 62.0 } else { 32.0 });
     let point = format!("{} {}", origin.x + (x * scale).round() as i32, origin.y + (y * scale).round() as i32);
@@ -305,7 +305,7 @@ async fn meeting_banner_click(app: &Arc<App>, report: &mut Report) {
 /// speech into the default output between the two marker files.
 async fn meeting_from_system_audio(app: &Arc<App>, report: &mut Report) {
     let status = |app: &Arc<App>| app.meeting.lock().unwrap().snapshot();
-    let until = |wanted: &'static str, seconds: u64| async move {
+    let wait_for_status = |wanted: &'static str, seconds: u64| async move {
         let reached = async {
             while status(app)["status"] != wanted || (wanted == "recording" && status(app)["runningSince"].is_null()) {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -314,7 +314,7 @@ async fn meeting_from_system_audio(app: &Arc<App>, report: &mut Report) {
         tokio::time::timeout(Duration::from_secs(seconds), reached).await.is_ok()
     };
     crate::meeting::start(app);
-    if !until("recording", 15).await {
+    if !wait_for_status("recording", 15).await {
         return report.check("meeting started", false, status(app)["problem"].to_string());
     }
     let _ = std::fs::write(app.dir.join("selftest-meeting"), "recording");
@@ -327,7 +327,7 @@ async fn meeting_from_system_audio(app: &Arc<App>, report: &mut Report) {
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     crate::meeting::end(app);
-    let done = until("done", 30).await;
+    let done = wait_for_status("done", 30).await;
     let saved = app.store.lock().unwrap().history.first().cloned().filter(|e| e.kind == crate::history::Kind::Meeting);
     let ok = done && saved.as_ref().is_some_and(|e| !e.text.is_empty() && e.started_at.is_some());
     let detail = match saved {

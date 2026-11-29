@@ -11,7 +11,7 @@ mod keystore;
 #[cfg(target_os = "linux")]
 mod linux;
 mod meeting;
-mod meeting_detect;
+mod meeting_detection;
 mod paste;
 mod selftest;
 mod shell;
@@ -44,7 +44,7 @@ async fn snapshot(app: AppState<'_>) -> Result<Value, String> {
         "hotkeyLabel": app.hotkey_label(),
         "hotkeyProblem": *app.hotkey_problem.lock().unwrap(),
         "desktopOwnsHotkey": app.portal_hotkey.lock().unwrap().is_some(),
-        "toggleCommand": format!("{} --toggle", program()),
+        "toggleCommand": format!("{} --toggle", executable_path()),
         "view": *app.view.lock().unwrap(),
         "hasKey": has_key,
         "unreadable": app.unreadable,
@@ -80,7 +80,7 @@ fn save_config(app: AppState, config: Config) -> Result<(), String> {
         apply_launch_at_login(&app);
     }
     if config.detect_meetings != previous.detect_meetings {
-        meeting_detect::apply_enabled(&app);
+        meeting_detection::apply_detection_setting(&app);
     }
     Ok(())
 }
@@ -133,7 +133,7 @@ fn meeting_get(app: AppState) -> Value {
 }
 
 #[tauri::command]
-fn meeting_do(app: AppState, action: String, title: Option<String>) {
+fn meeting_action(app: AppState, action: String, title: Option<String>) {
     match action.as_str() {
         "start" => meeting::start(&app),
         "pause" => meeting::toggle_pause(&app),
@@ -150,7 +150,7 @@ fn meeting_do(app: AppState, action: String, title: Option<String>) {
 
 #[tauri::command]
 fn meeting_banner_start(app: AppState) {
-    meeting_detect::start_detected_meeting(&app);
+    meeting_detection::start_detected_meeting(&app);
 }
 
 #[tauri::command]
@@ -160,7 +160,7 @@ fn meeting_banner_current() -> Option<Value> {
 
 #[tauri::command]
 fn meeting_banner_dismiss(app: AppState) {
-    meeting_detect::dismiss_banner(&app);
+    meeting_detection::dismiss_banner(&app);
 }
 
 #[tauri::command]
@@ -258,7 +258,7 @@ fn bind_desktop_hotkey(app: &Arc<App>) {
 
 /// The path a desktop shortcut can run. An AppImage runs from a mount that
 /// moves on every launch; its own file is what stays.
-fn program() -> String {
+fn executable_path() -> String {
     std::env::var("APPIMAGE")
         .ok()
         .or_else(|| std::env::current_exe().ok().map(|path| path.display().to_string()))
@@ -273,15 +273,15 @@ fn view_argument(args: &[String]) -> String {
 fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let has_flag = |flag: &str| args.iter().any(|a| a == flag);
     if let Some(index) = args.iter().position(|a| a == "--selftest-file") {
-        std::process::exit(selftest::file(args.get(index + 1).map(String::as_str).unwrap_or_default()));
+        std::process::exit(selftest::file_check(args.get(index + 1).map(String::as_str).unwrap_or_default()));
     }
     #[cfg(target_os = "linux")]
     linux::prefer_xwayland();
 
-    let selftest = has("--selftest").then(|| selftest::Mode::Checks).or(has("--selftest-e2e").then(|| selftest::Mode::EndToEnd));
-    let (hidden, toggle_on_launch, view) = (has("--hidden"), has("--toggle"), view_argument(&args));
+    let selftest = has_flag("--selftest").then(|| selftest::Mode::Checks).or(has_flag("--selftest-e2e").then(|| selftest::Mode::EndToEnd));
+    let (hidden, toggle_on_launch, view) = (has_flag("--hidden"), has_flag("--toggle"), view_argument(&args));
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|handle, args, _| {
@@ -307,7 +307,7 @@ fn main() {
             delete_entry,
             finish_onboarding,
             meeting_get,
-            meeting_do,
+            meeting_action,
             meeting_banner_start,
             meeting_banner_dismiss,
             meeting_banner_current,
@@ -337,9 +337,9 @@ fn main() {
                 return Ok(());
             }
             apply_launch_at_login(&app);
-            meeting_detect::start_monitor(app.clone());
-            let warm = app.clone();
-            tauri::async_runtime::spawn(async move { drop(warm.api_key().await) });
+            meeting_detection::start_monitor(app.clone());
+            let key_preload = app.clone();
+            tauri::async_runtime::spawn(async move { drop(key_preload.api_key().await) });
             if toggle_on_launch {
                 app.toggle();
             } else if !hidden || !app.config().onboarded {

@@ -68,7 +68,7 @@ pub fn config_message(api_key: &str, config: &Config) -> ConfigMessage {
 }
 
 /// Soniox sends some values as a string or a number depending on the message.
-pub fn flexible<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+pub fn string_or_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     Ok(match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::String(s) => Some(s),
         serde_json::Value::Number(n) => Some(n.to_string()),
@@ -82,16 +82,16 @@ pub struct Token {
     pub text: String,
     pub is_final: bool,
     pub translation_status: Option<String>,
-    #[serde(deserialize_with = "flexible")]
+    #[serde(deserialize_with = "string_or_number")]
     pub speaker: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub struct Incoming {
+pub struct ServerMessage {
     pub tokens: Option<Vec<Token>>,
     pub finished: Option<bool>,
-    #[serde(deserialize_with = "flexible")]
+    #[serde(deserialize_with = "string_or_number")]
     pub error_code: Option<String>,
     pub error_message: Option<String>,
 }
@@ -119,7 +119,7 @@ pub fn keep_token(token: &Token, translate_to: &str) -> bool {
 
 /// Whitespace runs become one space; a run with a line break stays one blank
 /// line, which is how speaker turns are kept apart.
-pub fn collapse(text: &str) -> String {
+pub fn normalize_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut run: Option<bool> = None;
     for c in text.chars() {
@@ -170,7 +170,7 @@ pub async fn run_session(
     control: UnboundedReceiver<Control>,
     emit: impl Fn(Event),
 ) {
-    // The end-to-end tests point this at a local stand-in for Soniox.
+    // The end-to-end tests point this at a local simulation of Soniox.
     let url = std::env::var("TRANSCRIPTOR_SONIOX_URL").unwrap_or(URL.into());
     session(&url, config, api_key, capture, chunks, control, emit).await
 }
@@ -202,11 +202,11 @@ async fn session(
     let connect = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(url));
     tokio::pin!(connect);
     let mut connecting = true;
-    let mut listening = true;
+    let mut control_open = true;
 
     let outcome: Result<(), String> = loop {
         tokio::select! {
-            command = control.recv(), if listening => match command {
+            command = control.recv(), if control_open => match command {
                 Some(Control::Stop) => {
                     if captured_ms.is_none() {
                         captured_ms = Some(elapsed_ms());
@@ -214,10 +214,10 @@ async fn session(
                     }
                 }
                 Some(Control::Cancel) => return,
-                // The owner let go. Before Stop that is a cancel; after Stop the
-                // last words are still owed.
+                // The control channel closed. Before Stop that is a cancel; after
+                // Stop the final tokens are still expected.
                 None if captured_ms.is_none() => return,
-                None => listening = false,
+                None => control_open = false,
             },
             connected = &mut connect, if connecting => {
                 connecting = false;
@@ -247,8 +247,8 @@ async fn session(
                         capture.stop();
                         emit(Event::Stopping);
                     }
-                    let waiting = (queue.len() + chunks.len()) * CHUNK_BYTES;
-                    if waiting >= MAX_BUFFER_BYTES { break Err("Connection is too slow".into()); }
+                    let pending_bytes = (queue.len() + chunks.len()) * CHUNK_BYTES;
+                    if pending_bytes >= MAX_BUFFER_BYTES { break Err("Connection is too slow".into()); }
                     match sink.as_mut() {
                         Some(tx) => if tx.send(Message::binary(chunk.pcm)).await.is_err() {
                             break Err("Connection closed before transcription completed".into());
@@ -260,7 +260,7 @@ async fn session(
                 // socket, so the terminator can go out behind them.
                 None => {
                     audio_done = true;
-                    // Nothing captured (hotkey tapped twice, dead input): end quietly.
+                    // No audio captured (hotkey pressed twice at once, silent input): end with an empty result.
                     if audio_chunks == 0 { break Ok(()); }
                     if let Some(tx) = sink.as_mut() {
                         if tx.send(Message::text("")).await.is_err() {
@@ -277,7 +277,7 @@ async fn session(
                         break Err("Connection closed before transcription completed".into()),
                     Some(Ok(_)) => continue,
                 };
-                let Ok(message) = serde_json::from_str::<Incoming>(text.as_str()) else { continue };
+                let Ok(message) = serde_json::from_str::<ServerMessage>(text.as_str()) else { continue };
                 if let Some(code) = message.error_code {
                     break Err(message.error_message.unwrap_or(format!("Soniox error {code}")));
                 }
@@ -307,7 +307,7 @@ async fn session(
 
     drop(capture);
     emit(Event::Done {
-        text: collapse(&(final_text + &partial)),
+        text: normalize_whitespace(&(final_text + &partial)),
         duration_ms: captured_ms.unwrap_or_else(elapsed_ms),
         error: outcome.err(),
     });
@@ -344,7 +344,7 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
-    fn decode(json: &str) -> Incoming {
+    fn decode(json: &str) -> ServerMessage {
         serde_json::from_str(json).unwrap()
     }
 
@@ -369,9 +369,9 @@ mod tests {
 
     #[test]
     fn decodes_error_message() {
-        let string = decode(r#"{"error_code":"invalid_api_key","error_message":"bad key"}"#);
-        assert_eq!(string.error_code.as_deref(), Some("invalid_api_key"));
-        assert_eq!(string.error_message.as_deref(), Some("bad key"));
+        let message = decode(r#"{"error_code":"invalid_api_key","error_message":"bad key"}"#);
+        assert_eq!(message.error_code.as_deref(), Some("invalid_api_key"));
+        assert_eq!(message.error_message.as_deref(), Some("bad key"));
         assert_eq!(decode(r#"{"error_code":500}"#).error_code.as_deref(), Some("500"));
     }
 
@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_token_drops_specials() {
+    fn keep_token_drops_special_tokens() {
         assert!(!keep_token(&token("<end>", None), ""));
         assert!(!keep_token(&token("<end>", None), "en"));
         assert!(keep_token(&token("hi", None), ""));
@@ -403,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn config_message_carries_everything() {
+    fn config_message_contains_every_setting() {
         let config = Config { context: "Soniox, Filip Kustec\nENKI".into(), translate_to: "en".into(), ..Config::default() };
         let object = message(&config);
         assert_eq!(object["api_key"], "k");
@@ -427,40 +427,40 @@ mod tests {
     }
 
     #[test]
-    fn meetings_ask_for_speakers() {
+    fn meetings_request_speaker_diarization() {
         let config = Config { label_speakers: true, ..Config::default() };
         assert_eq!(message(&config)["enable_speaker_diarization"], true);
     }
 
     #[test]
     fn result_whitespace_normalization() {
-        assert_eq!(collapse("  hello   world \n "), "hello world");
-        assert_eq!(collapse("a\t\tb"), "a b");
-        assert_eq!(collapse(""), "");
-        assert_eq!(collapse("one. \n\nSpeaker 2:  two \n three"), "one.\n\nSpeaker 2: two\n\nthree");
+        assert_eq!(normalize_whitespace("  hello   world \n "), "hello world");
+        assert_eq!(normalize_whitespace("a\t\tb"), "a b");
+        assert_eq!(normalize_whitespace(""), "");
+        assert_eq!(normalize_whitespace("one. \n\nSpeaker 2:  two \n three"), "one.\n\nSpeaker 2: two\n\nthree");
     }
 
     /* A local socket that behaves like Soniox, to run whole sessions against. */
 
-    struct Seen {
+    struct SimulatorRecord {
         config: Value,
         audio_bytes: usize,
         terminated: bool,
     }
 
-    async fn soniox_stand_in(replies: &'static [&'static str]) -> (String, tokio::task::JoinHandle<Seen>) {
+    async fn start_soniox_simulator(replies: &'static [&'static str]) -> (String, tokio::task::JoinHandle<SimulatorRecord>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
-        let served = tokio::spawn(async move {
+        let simulator = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
             let config = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-            let mut seen = Seen { config, audio_bytes: 0, terminated: false };
+            let mut record = SimulatorRecord { config, audio_bytes: 0, terminated: false };
             while let Some(Ok(message)) = socket.next().await {
                 match message {
-                    Message::Binary(audio) => seen.audio_bytes += audio.len(),
+                    Message::Binary(audio) => record.audio_bytes += audio.len(),
                     Message::Text(text) if text.is_empty() => {
-                        seen.terminated = true;
+                        record.terminated = true;
                         for reply in replies {
                             socket.send(Message::text(*reply)).await.unwrap();
                         }
@@ -468,19 +468,19 @@ mod tests {
                     _ => {}
                 }
             }
-            seen
+            record
         });
-        (url, served)
+        (url, simulator)
     }
 
-    struct Run {
+    struct TestRun {
         chunks: Option<tokio::sync::mpsc::UnboundedSender<Chunk>>,
         control: Option<tokio::sync::mpsc::UnboundedSender<Control>>,
         done: tokio::task::JoinHandle<Vec<(String, Option<String>)>>,
     }
 
     /// Starts a session whose microphone is `chunks`; stopping the capture ends that stream.
-    fn start(url: String, config: Config) -> Run {
+    fn start_test_session(url: String, config: Config) -> TestRun {
         let (chunks, chunks_rx) = tokio::sync::mpsc::unbounded_channel();
         let (control, control_rx) = tokio::sync::mpsc::unbounded_channel();
         let microphone = std::sync::Arc::new(std::sync::Mutex::new(Some(chunks.clone())));
@@ -495,16 +495,16 @@ mod tests {
             .await;
             results.into_inner().unwrap()
         });
-        Run { chunks: Some(chunks), control: Some(control), done }
+        TestRun { chunks: Some(chunks), control: Some(control), done }
     }
 
-    fn audio(run: &Run, chunks: usize) {
+    fn send_audio(run: &TestRun, chunks: usize) {
         for _ in 0..chunks {
             run.chunks.as_ref().unwrap().send(Chunk { pcm: vec![0; CHUNK_BYTES], rms: 0.1 }).unwrap();
         }
     }
 
-    const WORDS: &[&str] = &[
+    const TRANSCRIPT_REPLIES: &[&str] = &[
         r#"{"tokens":[{"text":"Hello","is_final":true},{"text":" wor","is_final":false}]}"#,
         r#"{"tokens":[{"text":" world","is_final":true},{"text":"<end>","is_final":true}]}"#,
         r#"{"tokens":[],"finished":true}"#,
@@ -512,48 +512,48 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_sends_config_then_audio_then_the_terminator() {
-        let (url, served) = soniox_stand_in(WORDS).await;
-        let mut run = start(url, Config { label_speakers: true, ..Config::default() });
-        audio(&run, 5); // before the socket is open: queued, not lost
+        let (url, simulator) = start_soniox_simulator(TRANSCRIPT_REPLIES).await;
+        let mut run = start_test_session(url, Config { label_speakers: true, ..Config::default() });
+        send_audio(&run, 5); // before the socket is open: queued, not lost
         run.control.as_ref().unwrap().send(Control::Stop).unwrap();
         run.chunks = None;
         assert_eq!(run.done.await.unwrap(), [("Hello world".to_string(), None)]);
-        let seen = served.await.unwrap();
-        assert_eq!(seen.config["api_key"], "key");
-        assert_eq!(seen.config["enable_speaker_diarization"], true);
-        assert_eq!(seen.audio_bytes, 5 * CHUNK_BYTES);
-        assert!(seen.terminated);
+        let record = simulator.await.unwrap();
+        assert_eq!(record.config["api_key"], "key");
+        assert_eq!(record.config["enable_speaker_diarization"], true);
+        assert_eq!(record.audio_bytes, 5 * CHUNK_BYTES);
+        assert!(record.terminated);
     }
 
     #[tokio::test]
-    async fn the_last_words_arrive_after_the_owner_lets_go() {
+    async fn final_tokens_arrive_after_the_control_channel_closes() {
         // A paused meeting drops its handle on the segment right after Stop.
-        let (url, _served) = soniox_stand_in(WORDS).await;
-        let mut run = start(url, Config::default());
-        audio(&run, 2);
+        let (url, _simulator) = start_soniox_simulator(TRANSCRIPT_REPLIES).await;
+        let mut run = start_test_session(url, Config::default());
+        send_audio(&run, 2);
         run.control.take().unwrap().send(Control::Stop).unwrap();
         run.chunks = None;
         assert_eq!(run.done.await.unwrap(), [("Hello world".to_string(), None)]);
     }
 
     #[tokio::test]
-    async fn cancel_and_an_abandoned_session_report_nothing() {
-        let (url, _served) = soniox_stand_in(WORDS).await;
-        let run = start(url.clone(), Config::default());
-        audio(&run, 2);
+    async fn cancelled_and_abandoned_sessions_report_no_result() {
+        let (url, _simulator) = start_soniox_simulator(TRANSCRIPT_REPLIES).await;
+        let run = start_test_session(url.clone(), Config::default());
+        send_audio(&run, 2);
         run.control.as_ref().unwrap().send(Control::Cancel).unwrap();
         assert!(run.done.await.unwrap().is_empty());
 
-        let (url, _served) = soniox_stand_in(WORDS).await;
-        let mut run = start(url, Config::default());
+        let (url, _simulator) = start_soniox_simulator(TRANSCRIPT_REPLIES).await;
+        let mut run = start_test_session(url, Config::default());
         run.control = None;
         assert!(run.done.await.unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn nothing_captured_ends_quietly() {
-        let (url, _served) = soniox_stand_in(WORDS).await;
-        let mut run = start(url, Config::default());
+    async fn a_session_without_audio_ends_with_an_empty_result() {
+        let (url, _simulator) = start_soniox_simulator(TRANSCRIPT_REPLIES).await;
+        let mut run = start_test_session(url, Config::default());
         run.control.as_ref().unwrap().send(Control::Stop).unwrap();
         run.chunks = None;
         assert_eq!(run.done.await.unwrap(), [(String::new(), None)]);
@@ -565,9 +565,9 @@ mod tests {
             r#"{"tokens":[{"text":"Hello","is_final":true}]}"#,
             r#"{"error_code":503,"error_message":"Service overloaded"}"#,
         ];
-        let (url, _served) = soniox_stand_in(replies).await;
-        let mut run = start(url, Config::default());
-        audio(&run, 2);
+        let (url, _simulator) = start_soniox_simulator(replies).await;
+        let mut run = start_test_session(url, Config::default());
+        send_audio(&run, 2);
         run.control.as_ref().unwrap().send(Control::Stop).unwrap();
         run.chunks = None;
         assert_eq!(run.done.await.unwrap(), [("Hello".to_string(), Some("Service overloaded".to_string()))]);
@@ -578,8 +578,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         drop(listener);
-        let run = start(url, Config::default());
-        audio(&run, 1);
+        let run = start_test_session(url, Config::default());
+        send_audio(&run, 1);
         assert_eq!(run.done.await.unwrap(), [(String::new(), Some("Soniox unreachable".to_string()))]);
     }
 

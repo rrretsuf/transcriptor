@@ -39,21 +39,21 @@ struct Config: Codable, Equatable {
     init() {}
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = Config.defaults
-        model = try c.decodeIfPresent(String.self, forKey: .model) ?? d.model
-        languageHints = try c.decodeIfPresent([String].self, forKey: .languageHints) ?? d.languageHints
-        context = try c.decodeIfPresent(String.self, forKey: .context) ?? d.context
-        cursorContext = try c.decodeIfPresent(Bool.self, forKey: .cursorContext) ?? d.cursorContext
-        translateTo = try c.decodeIfPresent(String.self, forKey: .translateTo) ?? d.translateTo
-        hotkey = try c.decodeIfPresent(String.self, forKey: .hotkey) ?? d.hotkey
-        autoPaste = try c.decodeIfPresent(Bool.self, forKey: .autoPaste) ?? d.autoPaste
-        restoreClipboard = try c.decodeIfPresent(Bool.self, forKey: .restoreClipboard) ?? d.restoreClipboard
-        silenceStopMs = try c.decodeIfPresent(Double.self, forKey: .silenceStopMs) ?? d.silenceStopMs
-        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
-        saveHistory = try c.decodeIfPresent(Bool.self, forKey: .saveHistory) ?? d.saveHistory
-        notchMinimized = try c.decodeIfPresent(Bool.self, forKey: .notchMinimized) ?? d.notchMinimized
-        detectMeetings = try c.decodeIfPresent(Bool.self, forKey: .detectMeetings) ?? d.detectMeetings
-        onboarded = try c.decodeIfPresent(Bool.self, forKey: .onboarded) ?? d.onboarded
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Config.defaults
+        model = try container.decodeIfPresent(String.self, forKey: .model) ?? defaults.model
+        languageHints = try container.decodeIfPresent([String].self, forKey: .languageHints) ?? defaults.languageHints
+        context = try container.decodeIfPresent(String.self, forKey: .context) ?? defaults.context
+        cursorContext = try container.decodeIfPresent(Bool.self, forKey: .cursorContext) ?? defaults.cursorContext
+        translateTo = try container.decodeIfPresent(String.self, forKey: .translateTo) ?? defaults.translateTo
+        hotkey = try container.decodeIfPresent(String.self, forKey: .hotkey) ?? defaults.hotkey
+        autoPaste = try container.decodeIfPresent(Bool.self, forKey: .autoPaste) ?? defaults.autoPaste
+        restoreClipboard = try container.decodeIfPresent(Bool.self, forKey: .restoreClipboard) ?? defaults.restoreClipboard
+        silenceStopMs = try container.decodeIfPresent(Double.self, forKey: .silenceStopMs) ?? defaults.silenceStopMs
+        launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
+        saveHistory = try container.decodeIfPresent(Bool.self, forKey: .saveHistory) ?? defaults.saveHistory
+        notchMinimized = try container.decodeIfPresent(Bool.self, forKey: .notchMinimized) ?? defaults.notchMinimized
+        detectMeetings = try container.decodeIfPresent(Bool.self, forKey: .detectMeetings) ?? defaults.detectMeetings
+        onboarded = try container.decodeIfPresent(Bool.self, forKey: .onboarded) ?? defaults.onboarded
     }
 }

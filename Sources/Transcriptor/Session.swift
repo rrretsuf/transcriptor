@@ -1,6 +1,6 @@
 import Foundation
 
-// One dictation: mic + socket, port of pill.js start/stop/cancel/finish/fail.
+// One dictation: microphone capture and the Soniox socket.
 @MainActor
 final class Session {
     private let mic: MicCapture
@@ -8,7 +8,7 @@ final class Session {
     private var audioChunks = 0
 
     init(mic: MicCapture) { self.mic = mic }
-    private var detector: SilenceDetector?
+    private var silenceDetector: SilenceDetector?
 
     private var finalText = ""
     private var partialText = ""
@@ -34,7 +34,7 @@ final class Session {
         stopping = false
         capturedDuration = 0
         audioChunks = 0
-        detector = config.silenceStopMs > 0 ? SilenceDetector(thresholdMs: config.silenceStopMs) : nil
+        silenceDetector = config.silenceStopMs > 0 ? SilenceDetector(thresholdMs: config.silenceStopMs) : nil
 
         let client = SonioxClient()
         self.client = client
@@ -74,7 +74,7 @@ final class Session {
                 self.onLevel?(chunk.rms)
                 client.send(pcm: chunk.pcm)
                 if !self.stopping,
-                   self.detector?.feed(rms: Double(chunk.rms),
+                   self.silenceDetector?.feed(rms: Double(chunk.rms),
                                        now: ProcessInfo.processInfo.systemUptime * 1000) == true {
                     self.onAutostop?()
                 }
@@ -137,6 +137,6 @@ final class Session {
         partialText = ""
         stopping = true
         // The TLS cache from this session goes stale; refresh it for the next one.
-        Task { try? await Task.sleep(for: .seconds(30)); SonioxClient.warm() }
+        Task { try? await Task.sleep(for: .seconds(30)); SonioxClient.preconnect() }
     }
 }

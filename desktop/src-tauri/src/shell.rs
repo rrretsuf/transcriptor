@@ -7,21 +7,21 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-// Everything the user sees outside the web views: the main window, the pill
-// overlay, the tray icon and its menu.
+// Everything the user sees outside the web views: the main window, the recording
+// indicator, the tray icon and its menu.
 
-const PILL_WIDTH: f64 = 520.0;
-const PILL_HEIGHT: f64 = 84.0;
+const INDICATOR_WIDTH: f64 = 520.0;
+const INDICATOR_HEIGHT: f64 = 84.0;
 const BANNER_WIDTH: f64 = 420.0;
 const BANNER_HEIGHT: f64 = 96.0;
 
 static PLATFORM: OnceLock<Value> = OnceLock::new();
-static BANNER_GEN: AtomicU64 = AtomicU64::new(0);
+static BANNER_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The window that had the keyboard when the meeting banner appeared (Windows).
 #[cfg(target_os = "windows")]
-static BANNER_PREVIOUS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static BANNER_PREVIOUS_FOREGROUND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// What the meeting banner shows, for a banner page that loads after the event was sent.
-static BANNER: Mutex<Option<Value>> = Mutex::new(None);
+static BANNER_PAYLOAD: Mutex<Option<Value>> = Mutex::new(None);
 
 /// What the web views need to look native: the system, its accent colour and
 /// whether Mica is behind the window.
@@ -82,9 +82,9 @@ pub fn create_windows(handle: &AppHandle) -> tauri::Result<()> {
         }
     });
 
-    let pill = WebviewWindowBuilder::new(handle, "pill", WebviewUrl::App("pill.html".into()))
+    let indicator = WebviewWindowBuilder::new(handle, "indicator", WebviewUrl::App("indicator.html".into()))
         .title("Transcriptor")
-        .inner_size(PILL_WIDTH, PILL_HEIGHT)
+        .inner_size(INDICATOR_WIDTH, INDICATOR_HEIGHT)
         .decorations(false)
         .resizable(false)
         .shadow(false)
@@ -95,11 +95,11 @@ pub fn create_windows(handle: &AppHandle) -> tauri::Result<()> {
         .visible_on_all_workspaces(true)
         .visible(false);
     #[cfg(not(target_os = "macos"))]
-    let pill = pill.transparent(true);
-    let pill = pill.build()?;
+    let indicator = indicator.transparent(true);
+    let indicator = indicator.build()?;
     #[cfg(target_os = "linux")]
-    crate::linux::keep_unfocused(&pill);
-    let _ = pill.set_ignore_cursor_events(true);
+    crate::linux::keep_unfocused(&indicator);
+    let _ = indicator.set_ignore_cursor_events(true);
 
     let banner = WebviewWindowBuilder::new(handle, "meeting-banner", WebviewUrl::App("meeting-banner.html".into()))
         .title("Transcriptor")
@@ -139,8 +139,8 @@ pub fn show_main(app: &Arc<App>, view: &str) {
 
 /// Top centre of the screen the pointer is on, without taking the keyboard
 /// from the app that is being dictated into.
-pub fn show_pill(handle: &AppHandle) {
-    let Some(pill) = handle.get_webview_window("pill") else { return };
+pub fn show_indicator(handle: &AppHandle) {
+    let Some(indicator) = handle.get_webview_window("indicator") else { return };
     let monitor = handle
         .cursor_position()
         .ok()
@@ -149,12 +149,12 @@ pub fn show_pill(handle: &AppHandle) {
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        let x = area.position.x + ((f64::from(area.size.width) - PILL_WIDTH * scale) / 2.0).round() as i32;
+        let x = area.position.x + ((f64::from(area.size.width) - INDICATOR_WIDTH * scale) / 2.0).round() as i32;
         let y = area.position.y + (8.0 * scale).round() as i32;
-        let _ = pill.set_position(PhysicalPosition::new(x, y));
+        let _ = indicator.set_position(PhysicalPosition::new(x, y));
     }
     #[cfg(target_os = "windows")]
-    if let Ok(hwnd) = pill.hwnd() {
+    if let Ok(hwnd) = indicator.hwnd() {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
         unsafe {
@@ -162,12 +162,12 @@ pub fn show_pill(handle: &AppHandle) {
         }
         return;
     }
-    let _ = pill.show();
+    let _ = indicator.show();
 }
 
-pub fn hide_pill(handle: &AppHandle) {
-    if let Some(pill) = handle.get_webview_window("pill") {
-        hide_overlay(&pill);
+pub fn hide_indicator(handle: &AppHandle) {
+    if let Some(indicator) = handle.get_webview_window("indicator") {
+        hide_overlay(&indicator);
     }
 }
 
@@ -186,24 +186,24 @@ fn hide_overlay(window: &tauri::WebviewWindow) {
     let _ = window.hide();
 }
 
-/// Anchors the detected-meeting pill next to the system tray (bottom-right above
+/// Anchors the meeting banner next to the system tray (bottom-right above
 /// the taskbar on Windows, top-right below the top bar on Linux) without taking focus.
-pub fn show_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detect::DetectedMeeting) {
+pub fn show_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detection::DetectedMeeting) {
     let Some(banner) = handle.get_webview_window("meeting-banner") else { return };
-    BANNER_GEN.fetch_add(1, Ordering::SeqCst);
+    BANNER_GENERATION.fetch_add(1, Ordering::SeqCst);
     let mut edge = "top";
     if let Some(monitor) = handle.primary_monitor().ok().flatten() {
         let area = monitor.work_area();
         let scale = monitor.scale_factor();
-        let w = (BANNER_WIDTH * scale).round() as i32;
-        let h = (BANNER_HEIGHT * scale).round() as i32;
+        let width = (BANNER_WIDTH * scale).round() as i32;
+        let height = (BANNER_HEIGHT * scale).round() as i32;
         let inset = (4.0 * scale).round() as i32;
-        let x = (area.position.x + area.size.width as i32 - w).max(area.position.x);
+        let x = (area.position.x + area.size.width as i32 - width).max(area.position.x);
 
         // Next to the tray: above the taskbar on Windows, below the top bar on Linux.
         let y = if cfg!(target_os = "windows") {
             edge = "bottom";
-            area.position.y + area.size.height as i32 - h - inset
+            area.position.y + area.size.height as i32 - height - inset
         } else {
             area.position.y + inset
         };
@@ -217,7 +217,7 @@ pub fn show_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detect:
         "edge": edge,
         "dark": dark,
     });
-    *BANNER.lock().unwrap() = Some(payload.clone());
+    *BANNER_PAYLOAD.lock().unwrap() = Some(payload.clone());
     let _ = handle.emit_to("meeting-banner", "meeting-banner", payload);
 
     #[cfg(target_os = "windows")]
@@ -227,7 +227,7 @@ pub fn show_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detect:
         unsafe {
             let previous = GetForegroundWindow();
             if previous.0 as isize != hwnd.0 as isize {
-                BANNER_PREVIOUS.store(previous.0 as isize, Ordering::SeqCst);
+                BANNER_PREVIOUS_FOREGROUND.store(previous.0 as isize, Ordering::SeqCst);
             }
             let _ = ShowWindow(HWND(hwnd.0 as _), SW_SHOWNOACTIVATE);
         }
@@ -239,11 +239,11 @@ pub fn show_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detect:
 /// A click on the banner activates it on Windows; the keyboard goes back to the
 /// window that had it, so typing in the call goes on.
 #[cfg(target_os = "windows")]
-fn give_keyboard_back(banner: &tauri::WebviewWindow) {
+fn restore_previous_foreground(banner: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
     let Ok(hwnd) = banner.hwnd() else { return };
-    let previous = BANNER_PREVIOUS.swap(0, Ordering::SeqCst);
+    let previous = BANNER_PREVIOUS_FOREGROUND.swap(0, Ordering::SeqCst);
     unsafe {
         if previous != 0 && GetForegroundWindow().0 as isize == hwnd.0 as isize {
             let _ = SetForegroundWindow(HWND(previous as _));
@@ -251,8 +251,8 @@ fn give_keyboard_back(banner: &tauri::WebviewWindow) {
     }
 }
 
-pub fn update_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detect::DetectedMeeting) {
-    if let Some(payload) = BANNER.lock().unwrap().as_mut() {
+pub fn update_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detection::DetectedMeeting) {
+    if let Some(payload) = BANNER_PAYLOAD.lock().unwrap().as_mut() {
         payload["meeting"] = json!(detected);
     }
     let _ = handle.emit_to("meeting-banner", "meeting-banner", json!({
@@ -262,20 +262,20 @@ pub fn update_meeting_banner(handle: &AppHandle, detected: &crate::meeting_detec
 }
 
 pub fn current_meeting_banner() -> Option<Value> {
-    BANNER.lock().unwrap().clone()
+    BANNER_PAYLOAD.lock().unwrap().clone()
 }
 
 pub fn hide_meeting_banner(handle: &AppHandle) {
-    let gen = BANNER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    *BANNER.lock().unwrap() = None;
+    let generation = BANNER_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    *BANNER_PAYLOAD.lock().unwrap() = None;
     let _ = handle.emit_to("meeting-banner", "meeting-banner", json!({ "state": "hide" }));
     let handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-        if BANNER_GEN.load(Ordering::SeqCst) == gen {
+        if BANNER_GENERATION.load(Ordering::SeqCst) == generation {
             if let Some(banner) = handle.get_webview_window("meeting-banner") {
                 #[cfg(target_os = "windows")]
-                give_keyboard_back(&banner);
+                restore_previous_foreground(&banner);
                 hide_overlay(&banner);
             }
         }
@@ -361,7 +361,7 @@ pub fn create_tray(app: &Arc<App>) -> tauri::Result<()> {
                 "file" => show_main(app, "file"),
                 "meeting" => {
                     if !app.meeting.lock().unwrap().is_active() {
-                        crate::meeting_detect::start_detected_meeting(app);
+                        crate::meeting_detection::start_detected_meeting(app);
                     } else {
                         show_main(app, "meeting");
                     }

@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::soniox::{collapse, endpoint, flexible, http, speaker_mark, Context};
+use crate::soniox::{normalize_whitespace, endpoint, string_or_number, http, speaker_mark, Context};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
@@ -39,7 +39,7 @@ struct NewJob<'a> {
 #[derive(Deserialize)]
 struct TranscriptToken {
     text: String,
-    #[serde(default, deserialize_with = "flexible")]
+    #[serde(default, deserialize_with = "string_or_number")]
     speaker: Option<String>,
 }
 
@@ -65,7 +65,7 @@ impl Transcript {
             out += &speaker_mark(token.speaker.as_deref(), &mut last);
             out += &token.text;
         }
-        collapse(&out)
+        normalize_whitespace(&out)
     }
 }
 
@@ -126,14 +126,14 @@ pub async fn transcribe(
     cleanup.file = Some(file.id.clone());
 
     stage(Stage::Transcribing);
-    let new = NewJob {
+    let request = NewJob {
         model: MODEL,
         file_id: &file.id,
         language_hints: (!config.language_hints.is_empty()).then_some(&config.language_hints[..]),
         context: Context::new(config.terms()),
         enable_speaker_diarization: true,
     };
-    let job: Job = decode(client.post(endpoint("transcriptions")).bearer_auth(api_key).json(&new).send().await).await?;
+    let job: Job = decode(client.post(endpoint("transcriptions")).bearer_auth(api_key).json(&request).send().await).await?;
     cleanup.job = Some(job.id.clone());
 
     let status = endpoint(&format!("transcriptions/{}", job.id));
