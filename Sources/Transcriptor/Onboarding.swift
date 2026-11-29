@@ -205,12 +205,14 @@ private struct HotkeyPage: View {
     @State private var hotkeyUnavailable = false
     @State private var hovering = false
 
-    private static let doubleTapPresets = [("Double-tap ⌘", "tap:Command:2"), ("Double-tap ⌥", "tap:Option:2"),
-                                            ("Double-tap fn", "tap:Fn:2")]
+    private static let presets = [("Hold fn", "Fn"), ("Double-tap ⌘", "tap:Command:2"),
+                                  ("Double-tap ⌥", "tap:Option:2"), ("Option Space", "Option+Space")]
 
     var body: some View {
         Page(title: "Choose your hotkey",
-             subtitle: "Press it anywhere to start talking. Press it again and the text is typed for you.") {
+             subtitle: Hotkeys.isHold(state.config.hotkey)
+                ? "Hold it anywhere and talk. Let go and the text is typed for you."
+                : "Press it anywhere to start talking. Press it again and the text is typed for you.") {
             Symbol(name: "keyboard")
         } content: {
             VStack(spacing: 16) {
@@ -244,10 +246,10 @@ private struct HotkeyPage: View {
                         .foregroundStyle(.red)
                         .multilineTextAlignment(.center)
                 } else {
-                    Text("Click to change it, or pick a double-tap:").font(.callout).foregroundStyle(.secondary)
+                    Text("Click to record another, or pick one:").font(.callout).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
-                    ForEach(Self.doubleTapPresets, id: \.1) { label, hotkey in
+                    ForEach(Self.presets, id: \.1) { label, hotkey in
                         Button(label) { selectHotkey(hotkey) }
                             .buttonStyle(.bordered)
                             .tint(state.config.hotkey == hotkey ? .accentColor : nil)
@@ -363,7 +365,9 @@ private struct TestDictationPage: View {
     var body: some View {
         let hotkey = Hotkeys.display(state.config.hotkey)
         Page(title: "Try it",
-             subtitle: "Press \(hotkey), say a sentence, then press \(hotkey) again.") {
+             subtitle: Hotkeys.isHold(state.config.hotkey)
+                ? "Hold \(hotkey), say a sentence, then let go."
+                : "Press \(hotkey), say a sentence, then press \(hotkey) again.") {
             Symbol(name: dictationSucceeded ? "checkmark" : "waveform")
                 .replacesSymbol()
         } content: {

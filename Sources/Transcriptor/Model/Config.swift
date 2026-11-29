@@ -7,7 +7,7 @@ struct Config: Codable, Equatable {
     var context = ""
     var cursorContext = true
     var translateTo = ""
-    var hotkey = "Option+Space"
+    var hotkey = "Fn"
     var autoPaste = true
     var restoreClipboard = false
     var silenceStopMs = 0.0

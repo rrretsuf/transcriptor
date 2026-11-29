@@ -123,7 +123,7 @@ At this pace a full month is ~13 hours of speech for about $1.60.
 
 | Action | Key |
 | --- | --- |
-| Start / stop dictation | `⌥ Space` on macOS, `Ctrl Shift Space` on Windows and Linux (change it in Settings — click, press keys) |
+| Dictate | Hold `fn` on macOS and let go to paste; a short tap keeps listening until the next press. `Ctrl Shift Space` on Windows and Linux. Change it in Settings — click, press keys. |
 | Cancel without pasting | `Esc` |
 | Fold the indicator to a dot beside the notch | Click **−** on the indicator, **+** to unfold (remembered) |
 | Copy a past transcription | Click it in **All Transcriptions** |
@@ -200,7 +200,7 @@ ln -s "$PWD/skills/transcriptor" ~/.codex/skills/transcriptor
 
 ## Settings
 
-- **General** — hotkey (recorded live, or a modifier double-tap), launch at login, Soniox key.
+- **General** — hotkey (recorded live, hold fn, or a modifier double-tap), launch at login, Soniox key.
 - **Dictation** — model (`stt-rt-v6`), language hints, translate-to, context terms,
   text before the cursor as context (up to 2,000 characters, never from password fields),
   stop after silence, paste at cursor, restore clipboard, save transcriptions.

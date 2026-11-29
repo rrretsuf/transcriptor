@@ -11,6 +11,8 @@ enum Phase { case idle, recording, finishing }
 @MainActor
 final class AppState: ObservableObject {
     static let cancelHotkey = "Option+X"
+    /// A hold shorter than this was a tap: the dictation keeps going hands-free.
+    static let minimumHoldSeconds = 0.3
 
     @Published private(set) var state = Phase.idle
     @Published private(set) var detectedMeeting: DetectedMeeting?
@@ -28,6 +30,8 @@ final class AppState: ObservableObject {
     private var target: String?         // the app being dictated into, kept with the entry
     private var starting = false
     private var apiKey: String? // lazily read from Keychain on first dictation
+    private var holdBegan: Double?      // uptime of the hold key press that started this dictation
+    private var globeKeyWarned = false
 
     var config: Config { store.config }
 
@@ -154,7 +158,7 @@ final class AppState: ObservableObject {
         hotkeys.unregisterAll()
         if state != .idle { registerCancelKeys() }
         applyTapMonitor()
-        if Hotkeys.parseTap(config.hotkey) != nil { return true }
+        if Hotkeys.parseTap(config.hotkey) != nil || Hotkeys.isHold(config.hotkey) { return true }
         return hotkeys.register(config.hotkey) { [weak self] in self?.toggle() }
     }
 
@@ -171,9 +175,11 @@ final class AppState: ObservableObject {
         tapMonitor.stop()
     }
 
-    // tap:<modifier>:<count> needs a CGEvent watcher; Carbon cannot express it.
+    // tap:<modifier>:<count> and Fn need a CGEvent watcher; Carbon cannot express them.
     private func applyTapMonitor() {
-        guard let wanted = Hotkeys.parseTap(config.hotkey) else { return tapMonitor.stop() }
+        let wanted = Hotkeys.parseTap(config.hotkey)
+        let hold = Hotkeys.isHold(config.hotkey)
+        guard wanted != nil || hold else { return tapMonitor.stop() }
         // An event tap opened without Accessibility makes macOS ask for Input
         // Monitoring instead. The welcome window registers again once it is granted.
         guard Permission.accessibility.granted else {
@@ -184,11 +190,48 @@ final class AppState: ObservableObject {
             return tapMonitor.stop()
         }
         tapMonitor.onTap = { [weak self] modifier, count in
-            guard modifier == wanted.modifier, count >= wanted.count else { return false }
+            guard let wanted, modifier == wanted.modifier, count >= wanted.count else { return false }
             self?.toggle()
             return true
         }
+        if hold { warnIfGlobeKeyActs() }
+        tapMonitor.onHold = { [weak self] modifier, event in
+            guard hold, modifier == self?.config.hotkey else { return }
+            self?.handleHold(event)
+        }
         tapMonitor.start()
+    }
+
+    /// macOS also acts on a lone fn press (emoji, input source, dictation) unless
+    /// "Press 🌐 key to" is set to Do Nothing (AppleFnUsageType 0).
+    private func warnIfGlobeKeyActs() {
+        guard !globeKeyWarned else { return }
+        let usage = CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? Int
+        guard usage != 0 else { return }
+        globeKeyWarned = true
+        notify("fn also has a macOS action",
+               "In System Settings › Keyboard, set \"Press 🌐 key to\" to Do Nothing.")
+    }
+
+    /// Hold to talk, release to paste. A short tap keeps listening until the next
+    /// press. A key pressed while holding was a shortcut (fn+arrow), not a dictation.
+    private func handleHold(_ event: ModifierTapMonitor.HoldEvent) {
+        let now = ProcessInfo.processInfo.systemUptime
+        switch event {
+        case .pressed:
+            if state == .recording { return stop() }
+            guard state == .idle else { return }
+            holdBegan = now
+            toggle()
+        case .released:
+            guard let began = holdBegan else { return }
+            holdBegan = nil
+            if now - began >= Self.minimumHoldSeconds { stop() }
+        case .interrupted:
+            guard holdBegan != nil else { return }
+            holdBegan = nil
+            cancel()
+        }
     }
 
     /// Escape cancels any phase; Option+X only while recording, so it never swallows typing otherwise.

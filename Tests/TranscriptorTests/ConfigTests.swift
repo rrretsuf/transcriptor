@@ -46,7 +46,7 @@ struct ConfigTests {
         #expect(object?["precedingText"] == nil)
         #expect(object?["labelSpeakers"] == nil)
         #expect(object?["cursorContext"] as? Bool == true)
-        #expect(object?["hotkey"] as? String == "Option+Space")
+        #expect(object?["hotkey"] as? String == "Fn")
         // round-trip preserves everything else
         #expect(try JSONDecoder().decode(Config.self, from: data) == Config.defaults)
     }
