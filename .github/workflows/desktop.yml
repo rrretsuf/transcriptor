@@ -54,13 +54,26 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test --release
 
-      - name: Build installers
+      - name: Build the app
         working-directory: desktop
-        run: npx --yes @tauri-apps/cli@2.12.5 build
+        run: npx --yes @tauri-apps/cli@2.12.5 build --no-bundle
+
+      # The bundler writes the package type into the executable it packs, so the
+      # tests below run a copy.
+      - name: Copy the app for the tests
+        run: |
+          mkdir built-app
+          cp desktop/src-tauri/target/release/transcriptor* built-app/
+
+      - name: Build installers
+        id: installers
+        background: true
+        working-directory: desktop
+        run: npx --yes @tauri-apps/cli@2.12.5 bundle
 
       - name: Test the built app (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a dbus-run-session -- desktop/ci/test-linux.sh desktop/src-tauri/target/release/transcriptor
+        run: xvfb-run -a dbus-run-session -- desktop/ci/test-linux.sh built-app/transcriptor
 
       # GitHub's Windows machines have no sound card. VB-CABLE is a virtual one
       # whose microphone hears what its speaker plays, so the microphone, the
@@ -85,18 +98,18 @@ jobs:
       - name: Test the built app (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: desktop/ci/test-windows.ps1 desktop/src-tauri/target/release/transcriptor.exe
+        run: desktop/ci/test-windows.ps1 built-app/transcriptor.exe
 
       - name: Screenshots (Linux)
         if: runner.os == 'Linux'
         continue-on-error: true
-        run: xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- desktop/ci/capture-screenshots-linux.sh desktop/src-tauri/target/release/transcriptor screenshots
+        run: xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- desktop/ci/capture-screenshots-linux.sh built-app/transcriptor screenshots
 
       - name: Screenshots (Windows)
         if: runner.os == 'Windows'
         continue-on-error: true
         shell: pwsh
-        run: desktop/ci/capture-screenshots-windows.ps1 desktop/src-tauri/target/release/transcriptor.exe screenshots
+        run: desktop/ci/capture-screenshots-windows.ps1 built-app/transcriptor.exe screenshots
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -104,6 +117,8 @@ jobs:
           name: screenshots-${{ matrix.id }}
           path: screenshots/*
           if-no-files-found: warn
+
+      - wait: installers
 
       - name: Collect installers
         run: |
