@@ -44,8 +44,7 @@ jobs:
             xvfb openbox xdotool zenity dbus-x11 gnome-keyring pulseaudio pulseaudio-utils espeak-ng imagemagick
           pip install websockets
 
-      - uses: dtolnay/rust-toolchain@stable
-
+      # The machines come with a stable Rust toolchain.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
