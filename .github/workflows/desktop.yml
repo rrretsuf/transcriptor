@@ -13,13 +13,43 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: desktop-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  unit-tests:
+    name: Unit tests, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest }
+          - { name: Linux x64, os: ubuntu-22.04 }
+          - { name: Linux arm64, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux build packages
+        if: runner.os == 'Linux'
+        run: |
+          desktop/ci/install-ubuntu-packages.sh libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: desktop/src-tauri
+
+      - name: Unit tests
+        working-directory: desktop/src-tauri
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: cargo test
+
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -69,10 +99,6 @@ jobs:
         background: true
         continue-on-error: true
         uses: LABSN/sound-ci-helpers@d08c889a7bba7d9b1b059f8f76dac4672ea3a9cf # v1
-
-      - name: Unit tests
-        working-directory: desktop/src-tauri
-        run: cargo test --release
 
       - name: Build the app
         working-directory: desktop
@@ -161,13 +187,25 @@ jobs:
           path: installers/*
           if-no-files-found: error
 
+  release:
+    name: Upload to the release
+    needs: [unit-tests, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: transcriptor-*
+          path: installers
+          merge-multiple: true
+
       - name: Upload to the release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          # Three jobs race to create the release; whoever loses finds it there.
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "Transcriptor ${GITHUB_REF_NAME#v}" --generate-notes \
-            || gh release view "$GITHUB_REF_NAME" >/dev/null
+            || gh release create "$GITHUB_REF_NAME" --title "Transcriptor ${GITHUB_REF_NAME#v}" --generate-notes
           gh release upload "$GITHUB_REF_NAME" installers/* --clobber
