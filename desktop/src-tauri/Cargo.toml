@@ -46,3 +46,6 @@ lto = "thin"
 opt-level = "s"
 panic = "abort"
 strip = true
+
+[profile.release.package.transcriptor]
+codegen-units = 4
